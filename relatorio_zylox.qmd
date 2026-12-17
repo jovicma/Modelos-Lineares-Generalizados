@@ -1,0 +1,849 @@
+---
+title: "Consultoria Interplanetária: Missão Zylox"
+subtitle: "Relatório de regressão linear"
+author: "João Victor Barboza e Hélio Trinas"
+lang: pt-BR
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    number-sections: false
+    embed-resources: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+library(tidyverse)
+library(knitr)
+library(patchwork)
+
+theme_set(
+  theme_minimal(base_size = 12) +
+    theme(
+      panel.grid.minor = element_blank(),
+      legend.position = "bottom"
+    )
+)
+
+num_pt <- function(x, digits = 2) {
+  formatC(x, format = "f", digits = digits, decimal.mark = ",")
+}
+
+dados_brutos <- read_csv(
+  "dados_zylox_historico_atualizado.csv",
+  show_col_types = FALSE
+)
+
+# Mantemos uma cópia intacta do banco recebido.
+# Eventuais correções decorrentes dos diagnósticos serão feitas apenas mais adiante.
+dados <- dados_brutos |>
+  mutate(
+    especie = factor(
+      especie,
+      levels = c("Veloriano", "Krylliano", "Nimbari")
+    ),
+    atividade = factor(
+      atividade,
+      levels = c("baixa", "média", "alta")
+    )
+  )
+
+# Visitantes da próxima missão: não entram no ajuste dos modelos.
+delegacao <- tribble(
+  ~nome,    ~especie,     ~massa, ~idade, ~atividade, ~comprimento_antena, ~nivel_gosma, ~quantidade_tentaculos, ~numero_olhos,
+  "Zorg",   "Veloriano",      48,     31, "baixa",                  11.5,           28,                      6,             1,
+  "Kaali",  "Krylliano",      73,     45, "média",                  19.2,           61,                      9,             2,
+  "Nox",    "Nimbari",        58,     27, "alta",                   26.8,           44,                      7,             3,
+  "Brukk",  "Nimbari",       105,     61, "média",                   8.4,           89,                     15,             3
+) |>
+  mutate(
+    especie = factor(
+      especie,
+      levels = c("Veloriano", "Krylliano", "Nimbari")
+    ),
+    atividade = factor(
+      atividade,
+      levels = c("baixa", "média", "alta")
+    )
+  )
+```
+
+A missão deve estimar o consumo horário de Zylox dos quatro integrantes da próxima delegação a partir dos registros de 60 visitantes anteriores. Os novos visitantes não são utilizados no ajuste dos modelos; suas características serão empregadas apenas na etapa de previsão.
+
+## 1. O que revelam os registros das visitas anteriores?
+
+Antes de propor uma regra para o consumo, examinamos a estrutura do banco histórico, as relações entre consumo e características dos visitantes e a presença de observações que mereçam investigação posterior.
+
+### Visão geral do consumo
+
+O banco contém `r nrow(dados)` visitantes históricos, sem valores ausentes nas variáveis disponíveis. O consumo médio foi de **`r num_pt(mean(dados$consumo_zylox))` L/h**, com mediana de **`r num_pt(median(dados$consumo_zylox))` L/h** e desvio-padrão de **`r num_pt(sd(dados$consumo_zylox))` L/h**. Os valores observados variaram de **`r num_pt(min(dados$consumo_zylox))` a `r num_pt(max(dados$consumo_zylox))` L/h**.
+
+```{r}
+#| label: fig-distribuicao-consumo
+#| fig-cap: "Distribuição do consumo horário de Zylox nos 60 registros históricos."
+#| fig-width: 7
+#| fig-height: 4.5
+
+ggplot(dados, aes(x = consumo_zylox)) +
+  geom_histogram(
+    bins = 10,
+    boundary = 0,
+    fill = "grey75",
+    color = "white"
+  ) +
+  geom_vline(
+    xintercept = mean(dados$consumo_zylox),
+    linetype = "dashed",
+    linewidth = 0.7
+  ) +
+  labs(
+    x = "Consumo de Zylox (L/h)",
+    y = "Número de visitantes"
+  )
+```
+
+A distribuição apresenta dispersão considerável, mas não há, apenas pela inspeção univariada do consumo, um ponto que justifique exclusão. Valores extremos em uma variável isolada também não serão tratados como outliers do modelo neste estágio; isso dependerá dos diagnósticos condicionais realizados posteriormente.
+
+### Diferenças entre grupos
+
+```{r}
+#| label: tab-resumo-grupos
+
+resumo_especie <- dados |>
+  group_by(especie) |>
+  summarise(
+    n = n(),
+    `Média (L/h)` = mean(consumo_zylox),
+    `DP (L/h)` = sd(consumo_zylox),
+    .groups = "drop"
+  ) |>
+  mutate(
+    `Média (L/h)` = round(`Média (L/h)`, 2),
+    `DP (L/h)` = round(`DP (L/h)`, 2)
+  )
+
+resumo_atividade <- dados |>
+  group_by(atividade) |>
+  summarise(
+    n = n(),
+    `Média (L/h)` = mean(consumo_zylox),
+    `DP (L/h)` = sd(consumo_zylox),
+    .groups = "drop"
+  ) |>
+  mutate(
+    `Média (L/h)` = round(`Média (L/h)`, 2),
+    `DP (L/h)` = round(`DP (L/h)`, 2)
+  )
+
+kable(
+  resumo_especie,
+  col.names = c("Espécie", "n", "Média (L/h)", "DP (L/h)"),
+  caption = "Consumo de Zylox por espécie."
+)
+
+kable(
+  resumo_atividade,
+  col.names = c("Atividade", "n", "Média (L/h)", "DP (L/h)"),
+  caption = "Consumo de Zylox por nível de atividade."
+)
+```
+
+Os Nimbari apresentam o maior consumo médio bruto, **`r num_pt(mean(dados$consumo_zylox[dados$especie == "Nimbari"]))` L/h**, seguidos pelos Kryllianos (**`r num_pt(mean(dados$consumo_zylox[dados$especie == "Krylliano"]))` L/h**) e Velorianos (**`r num_pt(mean(dados$consumo_zylox[dados$especie == "Veloriano"]))` L/h**). Também se observa aumento do consumo médio entre os níveis de atividade: **`r num_pt(mean(dados$consumo_zylox[dados$atividade == "baixa"]))` L/h** na atividade baixa, **`r num_pt(mean(dados$consumo_zylox[dados$atividade == "média"]))` L/h** na média e **`r num_pt(mean(dados$consumo_zylox[dados$atividade == "alta"]))` L/h** na alta.
+
+Essas diferenças são descritivas. Elas não devem ser interpretadas, neste momento, como efeitos causais ou como efeitos ajustados pelas demais características dos visitantes.
+
+```{r}
+#| label: fig-consumo-grupos
+#| fig-cap: "Consumo de Zylox segundo espécie e nível de atividade."
+#| fig-width: 9
+#| fig-height: 4.5
+
+p_especie <- ggplot(dados, aes(x = especie, y = consumo_zylox, fill = especie)) +
+  geom_boxplot(show.legend = FALSE, alpha = 0.65, outlier.shape = NA) +
+  geom_jitter(width = 0.10, alpha = 0.60, show.legend = FALSE) +
+  labs(
+    x = "Espécie",
+    y = "Consumo de Zylox (L/h)"
+  )
+
+p_atividade <- ggplot(dados, aes(x = atividade, y = consumo_zylox, fill = atividade)) +
+  geom_boxplot(show.legend = FALSE, alpha = 0.65, outlier.shape = NA) +
+  geom_jitter(width = 0.10, alpha = 0.60, show.legend = FALSE) +
+  labs(
+    x = "Atividade",
+    y = "Consumo de Zylox (L/h)"
+  )
+
+p_especie + p_atividade
+```
+
+### Relações com as características quantitativas
+
+```{r}
+#| label: tab-correlacoes
+
+vars_corr <- dados |>
+  select(
+    consumo_zylox,
+    massa,
+    idade,
+    comprimento_antena,
+    nivel_gosma,
+    quantidade_tentaculos
+  )
+
+cor_consumo <- cor(vars_corr, use = "complete.obs")[, "consumo_zylox"] |>
+  enframe(name = "variavel", value = "correlacao") |>
+  filter(variavel != "consumo_zylox") |>
+  mutate(
+    variavel = recode(
+      variavel,
+      massa = "Massa",
+      idade = "Idade",
+      comprimento_antena = "Comprimento da antena",
+      nivel_gosma = "Nível de gosma",
+      quantidade_tentaculos = "Quantidade de tentáculos"
+    ),
+    correlacao = round(correlacao, 3)
+  ) |>
+  arrange(desc(abs(correlacao)))
+
+kable(
+  cor_consumo,
+  col.names = c("Característica", "Correlação de Pearson com o consumo"),
+  caption = "Associações marginais entre o consumo e as características quantitativas."
+)
+```
+
+Entre as variáveis quantitativas, o **nível de gosma** apresenta a associação marginal mais forte com o consumo (\(r=\) `r num_pt(cor(dados$consumo_zylox, dados$nivel_gosma), 3)`). A relação é claramente crescente e a inspeção gráfica sugere que o aumento pode ser mais acentuado em níveis elevados de gosma. Essa possível curvatura será testada formalmente mais adiante.
+
+A massa também apresenta associação positiva com o consumo (\(r=\) `r num_pt(cor(dados$consumo_zylox, dados$massa), 3)`), enquanto idade apresenta relação marginal mais fraca (\(r=\) `r num_pt(cor(dados$consumo_zylox, dados$idade), 3)`). Comprimento da antena e quantidade de tentáculos também exibem associações positivas, mas essas variáveis podem estar relacionadas entre si e com outras características corporais.
+
+```{r}
+#| label: fig-relacoes-quantitativas
+#| fig-cap: "Consumo de Zylox em função das características quantitativas. As cores identificam as espécies; a curva preta resume a tendência global em cada painel."
+#| fig-width: 10
+#| fig-height: 7
+
+dados_long <- dados |>
+  select(
+    id,
+    consumo_zylox,
+    especie,
+    massa,
+    idade,
+    comprimento_antena,
+    nivel_gosma,
+    quantidade_tentaculos
+  ) |>
+  pivot_longer(
+    cols = c(
+      massa,
+      idade,
+      comprimento_antena,
+      nivel_gosma,
+      quantidade_tentaculos
+    ),
+    names_to = "variavel",
+    values_to = "valor"
+  ) |>
+  mutate(
+    variavel = factor(
+      variavel,
+      levels = c(
+        "massa",
+        "idade",
+        "comprimento_antena",
+        "nivel_gosma",
+        "quantidade_tentaculos"
+      ),
+      labels = c(
+        "Massa",
+        "Idade",
+        "Comprimento da antena",
+        "Nível de gosma",
+        "Quantidade de tentáculos"
+      )
+    )
+  )
+
+ggplot(dados_long, aes(x = valor, y = consumo_zylox, color = especie)) +
+  geom_point(alpha = 0.75, size = 2) +
+  geom_smooth(
+    data = dados_long,
+    aes(x = valor, y = consumo_zylox, group = 1),
+    inherit.aes = FALSE,
+    method = "loess",
+    se = FALSE,
+    color = "black",
+    linewidth = 0.7
+  ) +
+  facet_wrap(~ variavel, scales = "free_x", ncol = 2) +
+  labs(
+    x = NULL,
+    y = "Consumo de Zylox (L/h)",
+    color = "Espécie"
+  )
+```
+
+### Redundância e padrões entre covariáveis
+
+Uma característica merece atenção antes da modelagem: o número de olhos identifica perfeitamente a espécie no banco histórico. Todos os Velorianos possuem um olho, todos os Kryllianos dois e todos os Nimbari três. Assim, `numero_olhos` e `especie` carregam a mesma informação de classificação nesta amostra e não devem ser incluídos simultaneamente como covariáveis independentes no mesmo modelo.
+
+```{r}
+#| label: tab-olhos-especie
+
+tab_olhos <- dados |>
+  count(especie, numero_olhos) |>
+  arrange(especie, numero_olhos)
+
+kable(
+  tab_olhos,
+  col.names = c("Espécie", "Número de olhos", "Frequência"),
+  caption = "Correspondência observada entre espécie e número de olhos."
+)
+```
+
+Há também associação relativamente alta entre comprimento da antena e quantidade de tentáculos (\(r=\) `r num_pt(cor(dados$comprimento_antena, dados$quantidade_tentaculos), 3)`). Isso não implica, por si só, que uma delas deva ser descartada, mas será considerado ao avaliar redundância e contribuição adicional das covariáveis.
+
+### Registros que merecem acompanhamento
+
+Na inspeção exploratória, **H059** e **H060** chamam atenção por ocuparem regiões extremas de algumas covariáveis. H059 tem massa de 101 kg e H060 de 99 kg, enquanto ambos possuem antenas particularmente longas. H059 também apresenta a maior idade observada. Em relação à resposta, **H023** apresenta o menor consumo da amostra e **H060** o maior.
+
+Esses registros são apenas candidatos à investigação. Uma observação extrema em uma característica não é necessariamente um outlier condicional, e uma observação de alta alavancagem não é necessariamente influente. Essa distinção será feita após o ajuste de um modelo, utilizando resíduos studentizados e medidas de influência.
+
+### Conclusão da análise exploratória
+
+Os registros históricos indicam três padrões principais. Primeiro, o nível de gosma apresenta a associação mais forte com o consumo e há indício visual de possível não linearidade. Segundo, há diferenças brutas de consumo entre espécies e níveis de atividade. Terceiro, massa e algumas características corporais também se relacionam com o consumo, mas existem dependências entre covariáveis que precisam ser consideradas antes de definir a regra final.
+
+A análise exploratória, portanto, sustenta a investigação de efeitos de **massa, espécie, atividade e nível de gosma**, além de justificar a avaliação posterior de interação entre massa e espécie, curvatura no efeito da gosma e contribuição adicional de idade, comprimento da antena e quantidade de tentáculos.
+
+## 2. Qual regra recomendamos para explicar o consumo de Zylox?
+
+Como regra inicial para explicar o consumo de Zylox, adotamos um modelo linear contendo massa, espécie, nível de atividade e nível de gosma. O número de olhos não foi incluído porque é perfeitamente determinado pela espécie no banco histórico: todos os Velorianos possuem um olho, todos os Kryllianos dois e todos os Nimbari três. Assim, coletar simultaneamente espécie e número de olhos não acrescenta informação ao modelo.
+Para facilitar a interpretação, massa e nível de gosma foram centrados em 60 kg e 50 pontos, respectivamente. No modelo aditivo inicial, todas as quatro características apresentam contribuição quando avaliadas condicionalmente às demais. Os efeitos parciais estimados indicam aumento do consumo com massa e gosma, diferenças importantes entre espécies e maior consumo entre visitantes de atividade mais elevada.
+Mantidas as demais características constantes, o modelo estima um aumento médio de 0,194 L/h para cada quilograma adicional e de 0,491 L/h para cada ponto adicional de gosma. Kryllianos apresentam consumo médio estimado 7,59 L/h superior ao de Velorianos com as mesmas características, enquanto para Nimbari essa diferença é de 17,73 L/h. Em relação à atividade baixa, os incrementos estimados são de 2,18 L/h para atividade média e 4,72 L/h para atividade alta.
+Essas interpretações representam uma regra inicial. Em particular, elas supõem que o efeito da massa é igual para as três espécies e que o efeito da gosma é linear. Essas duas hipóteses serão avaliadas diretamente na próxima etapa. Idade, comprimento da antena e quantidade de tentáculos serão avaliados conjuntamente posteriormente, conforme solicitado pela consultoria.
+
+```{r}
+dados <- dados |>
+  mutate(
+    massa_c = massa - 60,
+    gosma_c = nivel_gosma - 50
+  )
+```
+
+```{r}
+modelo_base <- lm(
+  consumo_zylox ~ massa_c + especie + atividade + gosma_c,
+  data = dados
+)
+
+summary(modelo_base)
+drop1(modelo_base, test = "F")
+```
+A regra estimada pelo modelo de referência inicial é
+
+$$
+\widehat{\text{consumo}}
+=
+12{,}01
++
+0{,}194(\text{massa}-60)
++
+7{,}59\,I(\text{Krylliano})
++
+17{,}73\,I(\text{Nimbari})
++
+2{,}18\,I(\text{atividade média})
++
+4{,}72\,I(\text{atividade alta})
++
+0{,}491(\text{gosma}-50).
+$$
+
+Assim, 12,01 L/h é o consumo estimado de referência para um Veloriano de atividade baixa, com 60 kg de massa e nível de gosma igual a 50. Os demais termos representam os acréscimos esperados em relação a esse perfil.
+
+## 3. A massa afeta espécies de maneiras diferentes? O efeito da gosma é constante?
+
+As duas suspeitas são sustentadas pelos dados. A inclusão da interação entre massa e espécie melhora significativamente o modelo (\(F_{2,50}=5{,}76\), \(p=0{,}0056\)), indicando que o efeito da massa sobre o consumo não é comum às três espécies. As inclinações estimadas são aproximadamente 0,031, 0,187 e 0,266 L/h por kg para Velorianos, Kryllianos e Nimbari, respectivamente.
+Também há forte evidência de que o efeito da gosma não é linear. O termo quadrático é positivo e altamente significativo (\(F_{1,50}=51{,}27\), \(p<0{,}001\)), mostrando que o consumo cresce de maneira cada vez mais acentuada à medida que o nível de gosma aumenta. Portanto, o modelo que seguirá para as próximas análises deve manter tanto a interação entre massa e espécie quanto o termo quadrático de gosma.
+
+```{r}
+modelo_q3 <- lm(
+  consumo_zylox ~
+    massa_c * especie +
+    atividade +
+    gosma_c +
+    I(gosma_c^2),
+  data = dados
+)
+
+# Teste da interação massa × espécie
+modelo_sem_interacao <- lm(
+  consumo_zylox ~
+    massa_c +
+    especie +
+    atividade +
+    gosma_c +
+    I(gosma_c^2),
+  data = dados
+)
+
+anova(modelo_sem_interacao, modelo_q3)
+
+# Teste do termo quadrático da gosma
+modelo_sem_quadratico <- lm(
+  consumo_zylox ~
+    massa_c * especie +
+    atividade +
+    gosma_c,
+  data = dados
+)
+
+anova(modelo_sem_quadratico, modelo_q3)
+```
+
+## 4. Idade, comprimento da antena e quantidade de tentáculos acrescentam informação?
+
+Para avaliar se idade, comprimento da antena e quantidade de tentáculos acrescentam informação ao planejamento, comparamos o modelo da Questão 3 com uma versão ampliada contendo essas três variáveis. O teste F parcial avalia conjuntamente a hipótese de que os três coeficientes adicionais sejam nulos.
+O resultado foi \(F_{3,47}=0{,}755\), com \(p=0{,}525\). Portanto, não há evidência de que idade, comprimento da antena e quantidade de tentáculos, consideradas em conjunto, melhorem o modelo depois que massa, espécie, atividade e nível de gosma — incluindo a interação massa × espécie e a curvatura da gosma identificadas anteriormente — já foram levados em conta.
+O ganho de ajuste também foi pequeno: o \(R^2\) passou de 0,9707 para 0,9720, enquanto o \(R^2\) ajustado diminuiu ligeiramente, de 0,9654 para 0,9649. Assim, neste estágio, não há justificativa para manter essas três informações na regra utilizada pela missão.
+
+```{r}
+modelo_q4 <- update(
+  modelo_q3,
+  . ~ . +
+    idade +
+    comprimento_antena +
+    quantidade_tentaculos
+)
+
+anova(modelo_q3, modelo_q4)
+```
+```{r}
+tabela_q4 <- tibble(
+  Modelo = c("Reduzido", "Completo"),
+  `gl residuais` = c(50, 47),
+  RSS = c(394.538, 376.389),
+  `gl adicionados` = c(NA, 3),
+  `SQ adicionada` = c(NA, 18.150),
+  F = c(NA, 0.755),
+  `p-valor` = c(NA, 0.525)
+)
+
+knitr::kable(
+  tabela_q4,
+  digits = 3,
+  caption = "Teste F para a contribuição conjunta de idade, comprimento da antena e quantidade de tentáculos."
+)
+```
+Dessa forma, o modelo da Questão 3 permanece como nosso modelo de referência, sem idade, comprimento da antena ou quantidade de tentáculos.
+
+## 5. Quanto muda o consumo com +10 kg de massa e +10 pontos de gosma?
+
+Como o modelo contém uma interação entre massa e espécie, o efeito de aumentar a massa não é igual para os três grupos. Um aumento de 10 kg está associado a um acréscimo médio estimado de 0,31 L/h para Velorianos (IC 95%: −0,74 a 1,35), 1,87 L/h para Kryllianos (IC 95%: 0,97 a 2,78) e 2,66 L/h para Nimbari (IC 95%: 1,67 a 3,65). Para Velorianos, o intervalo inclui zero, indicando maior incerteza sobre o efeito da massa nesse grupo.
+O efeito da gosma também depende do nível inicial. Um aumento de 20 para 30 pontos está associado a um acréscimo estimado de 1,64 L/h (IC 95%: 0,65 a 2,64); de 50 para 60, a 4,97 L/h (IC 95%: 4,60 a 5,35); e de 80 para 90, a 8,30 L/h (IC 95%: 7,29 a 9,32). Portanto, o mesmo aumento de dez pontos de gosma tem impacto progressivamente maior à medida que o visitante já se encontra em níveis mais elevados de gosma.
+
+```{r}
+library(emmeans)
+
+# Efeito de +10 kg por espécie
+efeito_massa <- emtrends(
+  modelo_q3,
+  specs = "especie",
+  var = "massa_c"
+) |>
+  confint() |>
+  as.data.frame() |>
+  transmute(
+    Especie = especie,
+    `Mudança para +10 kg` = 10 * massa_c.trend,
+    `IC 95% inferior` = 10 * lower.CL,
+    `IC 95% superior` = 10 * upper.CL
+  )
+
+knitr::kable(
+  efeito_massa,
+  digits = 2,
+  caption = "Mudança estimada no consumo para um aumento de 10 kg, segundo a espécie."
+)
+```
+```{r}
+medias_gosma <- emmeans(
+  modelo_q3,
+  ~ gosma_c,
+  at = list(
+    gosma_c = c(-30, -20, 0, 10, 30, 40)
+  )
+)
+
+efeito_gosma <- contrast(
+  medias_gosma,
+  method = list(
+    "20 → 30" = c(-1, 1, 0, 0, 0, 0),
+    "50 → 60" = c(0, 0, -1, 1, 0, 0),
+    "80 → 90" = c(0, 0, 0, 0, -1, 1)
+  )
+) |>
+  confint() |>
+  as.data.frame()
+
+knitr::kable(
+  efeito_gosma,
+  digits = 2,
+  caption = "Mudança estimada no consumo para aumentos de 10 pontos no nível de gosma."
+)
+```
+
+Esses contrastes reforçam a necessidade de manter tanto a interação massa × espécie quanto o termo quadrático da gosma na regra de consumo.
+
+## 6. A regra apresenta erros sistemáticos?
+
+Os diagnósticos indicam que a especificação da média é, em geral, adequada. O gráfico de resíduos studentizados contra valores ajustados não apresenta curvatura sistemática importante, sugerindo que a inclusão da interação entre massa e espécie e do termo quadrático para o nível de gosma capturou os principais padrões observados nos dados.
+Também não há evidência clara de variabilidade crescente ou decrescente dos resíduos ao longo da faixa de valores ajustados. O teste de Breusch–Pagan resultou em \(BP=6{,}78\), com \(p=0{,}660\), não fornecendo evidência contra a hipótese de variância constante.
+A principal ressalva aparece na distribuição dos resíduos. O Q-Q plot apresenta um afastamento acentuado na cauda superior, associado principalmente à observação H058, cujo resíduo é consideravelmente maior que os demais. Assim, enquanto não há sinais importantes de inadequação da forma funcional ou de heterocedasticidade, existe uma possível observação atípica capaz de comprometer a aproximação normal.
+Por esse motivo, não alteramos o modelo nesta etapa. A observação H058, juntamente com outros casos potencialmente influentes, será investigada na próxima seção por meio de resíduos studentizados, alavancagem e medidas de influência.
+
+```{r}
+
+library(broom)
+library(patchwork)
+library(lmtest)
+
+diag_q6 <- augment(modelo_q3) |>
+  mutate(
+    id = dados$id,
+    resid_student = rstandard(modelo_q3)
+  )
+
+p_res <- ggplot(
+  diag_q6,
+  aes(x = .fitted, y = resid_student)
+) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed"
+  ) +
+  geom_point() +
+  geom_smooth(
+    method = "loess",
+    se = FALSE
+  ) +
+  labs(
+    x = "Valores ajustados",
+    y = "Resíduos studentizados",
+    title = "Resíduos × valores ajustados"
+  )
+
+p_qq <- ggplot(
+  diag_q6,
+  aes(sample = resid_student)
+) +
+  stat_qq() +
+  stat_qq_line() +
+  labs(
+    x = "Quantis teóricos",
+    y = "Resíduos studentizados",
+    title = "Q-Q plot"
+  )
+
+p_scale <- ggplot(
+  diag_q6,
+  aes(
+    x = .fitted,
+    y = sqrt(abs(resid_student))
+  )
+) +
+  geom_point() +
+  geom_smooth(
+    method = "loess",
+    se = FALSE
+  ) +
+  labs(
+    x = "Valores ajustados",
+    y = expression(sqrt("|resíduo studentizado|")),
+    title = "Scale-location"
+  )
+
+(p_res | p_qq) / p_scale
+```
+```{r}
+bp_q6 <- bptest(modelo_q3)
+bp_q6
+```
+
+## 7. Há visitantes históricos excessivamente influentes?
+
+```{r}
+dados_revisados <- dados |>
+  mutate(
+    massa = if_else(id == "H043", 64, massa),
+    massa_c = massa - 60
+  ) |>
+  filter(id != "H058")
+```
+
+Os diagnósticos identificaram diferentes tipos de observações que mereciam investigação. H058 apresentou o maior resíduo externamente studentizado (\(t=5{,}36\)) e também valores elevados de Cook, DFFITS e DFBETAS. A ficha complementar mostrou que seu consumo registrado incluiu perda de Zylox causada por uma microfissura no regulador. Como a resposta não representa adequadamente o consumo do visitante, H058 foi retirado do ajuste principal.
+H059 e H060 apresentaram elevada alavancagem e influência, mas suas fichas confirmam que as medidas são corretas e que ambos são visitantes genuinamente extremos. Por isso, foram mantidos e submetidos à análise de sensibilidade. H009 e H023 também foram mantidos, pois as verificações não indicaram erro de medição. H043, por outro lado, continha um erro de registro documentado: sua massa correta é 64 kg, e não 54 kg; o valor foi corrigido antes do reajuste.
+Após a correção de H043 e a retirada de H058, o modelo foi novamente ajustado. As conclusões substantivas permaneceram inalteradas: a interação entre massa e espécie e a curvatura do efeito da gosma continuam fortemente sustentadas, enquanto idade, comprimento da antena e quantidade de tentáculos continuam sem contribuição conjunta relevante. O desvio-padrão residual diminuiu de 2,81 para 2,21 L/h, e os diagnósticos residuais melhoraram. A partir deste ponto, utilizamos o banco revisado nas análises seguintes.
+
+```{r}
+modelo_revisado <- lm(
+  consumo_zylox ~
+    massa_c * especie +
+    atividade +
+    gosma_c +
+    I(gosma_c^2),
+  data = dados_revisados
+)
+```
+
+```{r}
+decisoes_q7 <- tibble(
+  Observacao = c(
+    "H009", "H017", "H023", "H043",
+    "H047", "H058", "H059", "H060"
+  ),
+  Evidencia = c(
+    "Cook, DFFITS e DFBETAS elevados",
+    "Resíduo externo e medidas de influência chamam atenção",
+    "Resíduo externamente studentizado elevado",
+    "Ficha revela erro na massa registrada",
+    "Sem evidência técnica de erro",
+    "Resíduo externo muito elevado e várias medidas de influência",
+    "Alta alavancagem e influência",
+    "Alta alavancagem e influência"
+  ),
+  Decisao = c(
+    "Manter",
+    "Manter",
+    "Manter",
+    "Corrigir",
+    "Manter",
+    "Excluir do ajuste principal",
+    "Manter + sensibilidade",
+    "Manter + sensibilidade"
+  ),
+  Justificativa = c(
+    "Registro e equipamento conferidos; observação válida.",
+    "Não há evidência de erro de registro ou falha de medição.",
+    "A repetição da medição confirmou o consumo incomum.",
+    "A massa correta é 64 kg, e não 54 kg.",
+    "Registro confirmado e sem falha de equipamento.",
+    "Houve vazamento de Zylox por microfissura no regulador.",
+    "Medidas confirmadas; visitante raro e excepcionalmente grande.",
+    "Medidas e consumo confirmados; Nimbari excepcionalmente grande."
+  )
+)
+
+knitr::kable(
+  decisoes_q7,
+  caption = "Decisões tomadas após a investigação das observações sinalizadas pelos diagnósticos.",
+  align = c("l", "l", "l", "l")
+)
+```
+
+As decisões não foram tomadas mecanicamente a partir dos limiares diagnósticos. As medidas de influência foram utilizadas como instrumentos de triagem e, sempre que havia informação complementar disponível, a decisão final considerou também a validade do registro e as condições da medição.
+
+## 8. Qual modelo deve orientar a missão?
+
+```{r}
+modelo_aditivo_rev <- lm(
+  consumo_zylox ~
+    massa_c +
+    especie +
+    atividade +
+    gosma_c,
+  data = dados_revisados
+)
+
+modelo_interacao_rev <- lm(
+  consumo_zylox ~
+    massa_c * especie +
+    atividade +
+    gosma_c,
+  data = dados_revisados
+)
+
+modelo_quadratico_rev <- lm(
+  consumo_zylox ~
+    massa_c +
+    especie +
+    atividade +
+    gosma_c +
+    I(gosma_c^2),
+  data = dados_revisados
+)
+
+modelo_final <- lm(
+  consumo_zylox ~
+    massa_c * especie +
+    atividade +
+    gosma_c +
+    I(gosma_c^2),
+  data = dados_revisados
+)
+
+modelo_ampliado_rev <- update(
+  modelo_final,
+  . ~ . +
+    idade +
+    comprimento_antena +
+    quantidade_tentaculos
+)
+```
+
+```{r}
+tabela_q8 <- tibble(
+  Modelo = c(
+    "Aditivo",
+    "Interação massa × espécie",
+    "Termo quadrático da gosma",
+    "Interação + termo quadrático",
+    "Modelo ampliado"
+  ),
+  `R² ajustado` = c(
+    summary(modelo_aditivo_rev)$adj.r.squared,
+    summary(modelo_interacao_rev)$adj.r.squared,
+    summary(modelo_quadratico_rev)$adj.r.squared,
+    summary(modelo_final)$adj.r.squared,
+    summary(modelo_ampliado_rev)$adj.r.squared
+  ),
+  `Erro residual` = c(
+    sigma(modelo_aditivo_rev),
+    sigma(modelo_interacao_rev),
+    sigma(modelo_quadratico_rev),
+    sigma(modelo_final),
+    sigma(modelo_ampliado_rev)
+  ),
+  AIC = c(
+    AIC(modelo_aditivo_rev),
+    AIC(modelo_interacao_rev),
+    AIC(modelo_quadratico_rev),
+    AIC(modelo_final),
+    AIC(modelo_ampliado_rev)
+  ),
+  BIC = c(
+    BIC(modelo_aditivo_rev),
+    BIC(modelo_interacao_rev),
+    BIC(modelo_quadratico_rev),
+    BIC(modelo_final),
+    BIC(modelo_ampliado_rev)
+  )
+)
+
+knitr::kable(
+  tabela_q8,
+  digits = 3,
+  caption = "Comparação dos modelos candidatos no banco revisado."
+)
+```
+
+Foram comparadas versões progressivamente mais flexíveis da regra de consumo. O modelo puramente aditivo apresenta ajuste inferior, especialmente por não representar a curvatura do efeito da gosma nem as diferenças entre espécies no efeito da massa. A inclusão conjunta desses termos melhora significativamente o modelo (\(F_{3,49}=36{,}06\), \(p<0{,}001\)).
+Entre os modelos considerados, aquele contendo interação entre massa e espécie e termo quadrático para o nível de gosma apresentou os menores valores de AIC (271,87) e BIC (294,72), além de menor variabilidade residual. A versão ainda mais complexa, que acrescenta idade, comprimento da antena e quantidade de tentáculos, não produz melhora significativa (\(F_{3,46}=1{,}02\), \(p=0{,}392\)) e apresenta AIC e BIC maiores.
+Os diagnósticos residuais também não indicam necessidade de uma estrutura mais complexa. Assim, a regra escolhida para orientar a missão é o modelo com massa, espécie, atividade, interação massa × espécie e efeito quadrático do nível de gosma. Essa escolha busca preservar os padrões sustentados pelos dados sem introduzir covariáveis adicionais que não proporcionam ganho relevante.
+
+## 9. Quais são as previsões para Zorg, Kaali, Nox e Brukk?
+
+```{r}
+delegacao_q9 <- delegacao |>
+  mutate(
+    massa_c = massa - 60,
+    gosma_c = nivel_gosma - 50
+  )
+```
+
+```{r}
+pred_media <- predict(
+  modelo_final,
+  newdata = delegacao_q9,
+  interval = "confidence",
+  level = 0.95
+)
+
+pred_individual <- predict(
+  modelo_final,
+  newdata = delegacao_q9,
+  interval = "prediction",
+  level = 0.95
+)
+
+tabela_q9 <- tibble(
+  Visitante = delegacao_q9$nome,
+  `Previsão (L/h)` = pred_media[, "fit"],
+  `IC 95% inferior` = pred_media[, "lwr"],
+  `IC 95% superior` = pred_media[, "upr"],
+  `IP 95% inferior` = pred_individual[, "lwr"],
+  `IP 95% superior` = pred_individual[, "upr"]
+)
+
+knitr::kable(
+  tabela_q9,
+  digits = 2,
+  caption = "Previsões de consumo horário para os quatro integrantes da próxima delegação."
+)
+```
+
+As previsões pontuais são de 2,63 L/h para Zorg, 26,40 L/h para Kaali, 26,41 L/h para Nox e 67,11 L/h para Brukk. Os intervalos de confiança para a média são mais estreitos que os intervalos de predição individuais, pois estes últimos incorporam também a variabilidade de um visitante específico em torno do consumo médio esperado.
+Para o planejamento dos cilindros, o intervalo de predição individual é mais relevante. A missão precisa garantir Zylox para quatro indivíduos específicos, e não estimar apenas o consumo médio de suas respectivas populações. Assim, a margem de segurança da próxima etapa será baseada no limite superior do intervalo de predição de 95%.
+Brukk exige atenção especial: sua massa de 105 kg ultrapassa a faixa observada no banco histórico, inclusive entre os Nimbari, de modo que sua previsão envolve alguma extrapolação. Zorg, por outro lado, apresenta consumo previsto muito baixo; o limite inferior negativo de seu intervalo de predição é apenas um artefato da aproximação normal do modelo e não possui interpretação física.
+
+## 10. Quanto Zylox deve ser reservado para as 96 horas da missão?
+
+```{r}
+tabela_q10 <- tabela_q9 |>
+  transmute(
+    Visitante,
+    `Consumo esperado em 96 h (L)` =
+      `Previsão (L/h)` * 96,
+    `Reserva recomendada em 96 h (L)` =
+      `IP 95% superior` * 96
+  ) |>
+  mutate(
+    `Margem adicional (L)` =
+      `Reserva recomendada em 96 h (L)` -
+      `Consumo esperado em 96 h (L)`
+  )
+
+tabela_q10 <- bind_rows(
+  tabela_q10,
+  tabela_q10 |>
+    summarise(
+      Visitante = "Grupo",
+      across(where(is.numeric), sum)
+    )
+)
+
+knitr::kable(
+  tabela_q10,
+  digits = 2,
+  caption = "Consumo esperado e reserva recomendada de Zylox para as 96 horas da missão."
+)
+```
+
+```{r}
+reserva_total <- tabela_q10 |>
+  filter(Visitante == "Grupo") |>
+  pull(`Reserva recomendada em 96 h (L)`)
+
+ceiling(reserva_total / 100) * 100
+```
+Para transformar as previsões horárias em uma recomendação operacional, multiplicamos o consumo previsto de cada visitante pelas 96 horas de duração da missão. Como margem de segurança, utilizamos o limite superior do intervalo de predição individual de 95%, também multiplicado por 96. Essa escolha prioriza o risco de falta de Zylox e incorpora tanto a incerteza da previsão média quanto a variabilidade individual prevista pelo modelo.
+O consumo total esperado para a delegação é de aproximadamente 11.765,5 L. Com a margem de segurança adotada, recomendamos reservar 713,9 L para Zorg, 2.983,1 L para Kaali, 3.014,5 L para Nox e 6.976,0 L para Brukk, totalizando aproximadamente 13.687,5 L. Para fins operacionais, recomendamos arredondar essa quantidade para 13.700 L de Zylox.
+Brukk merece cautela especial. Sua massa de 105 kg ultrapassa a faixa observada entre os Nimbari históricos, de modo que sua previsão envolve alguma extrapolação. Além disso, sua posição no espaço das covariáveis é mais extrema que a dos demais integrantes da delegação. Sua previsão deve, portanto, ser interpretada com maior cautela, embora a margem baseada no limite superior do intervalo de predição já incorpore parte dessa incerteza.
+Por fim, a reserva total de 13.700 L deve ser entendida como uma estratégia conservadora de planejamento. Ela foi obtida pela soma dos limites superiores dos intervalos de predição individuais e, portanto, não corresponde a um intervalo de predição conjunto de 95% para o consumo total da delegação. A escolha é deliberadamente prudente: dimensiona os cilindros supondo simultaneamente um cenário de consumo elevado para cada visitante, reduzindo o risco operacional de falta de Zylox.
+
+## 11. Mensagem final para a assistente de K'Tal
+
+A análise dos registros históricos indica que o consumo de Zylox é explicado principalmente pela massa, espécie, nível de atividade e nível de gosma. O efeito da massa depende da espécie, enquanto o efeito da gosma é não linear e se torna mais intenso em níveis elevados. Idade, comprimento da antena e quantidade de tentáculos não acrescentaram informação relevante depois que essas características foram consideradas.
+Durante a investigação dos registros, identificamos um erro na massa de H043, que foi corrigida de 54 para 64 kg, e uma falha de equipamento em H058, cujo consumo incluía perda de Zylox por vazamento. H058 foi retirado do ajuste principal. As principais conclusões permaneceram estáveis após essas correções.
+O modelo final prevê consumos horários de aproximadamente 2,63 L/h para Zorg, 26,40 L/h para Kaali, 26,41 L/h para Nox e 67,11 L/h para Brukk. Para as 96 horas da missão, o consumo esperado total é de aproximadamente 11.766 L.
+Para reduzir o risco de falta de Zylox, recomendamos dimensionar a reserva a partir dos limites superiores dos intervalos de predição individuais. Isso leva a uma reserva total de aproximadamente 13.688 L, que recomendamos arredondar operacionalmente para 13.700 L de Zylox.
+Brukk é o caso que exige maior cautela, pois sua massa está ligeiramente além da faixa observada entre os Nimbari históricos e sua previsão envolve alguma extrapolação. A recomendação de 13.700 L é deliberadamente conservadora e deve ser interpretada como uma margem operacional de segurança, e não como um limite probabilístico conjunto de 95% para o consumo total.

@@ -1,0 +1,904 @@
+---
+title: "Atividade de laboratório: Modelos Lineares Generalizados"
+author: "João Victor Barboza e Helio Trinas"
+lang: pt-BR
+format:
+  pdf:
+    toc: true
+    toc-title: "Conteúdo"
+    documentclass: article
+    fontsize: 11pt
+    geometry:
+      - top=2cm
+      - bottom=2cm
+      - left=2cm
+      - right=2cm
+    pdf-engine: xelatex
+execute:
+  echo: true
+  message: false
+  warning: true
+  error: false
+editor: source
+---
+
+```{r}
+#| label: configuracao
+#| include: false
+
+options(digits = 4)
+knitr::opts_chunk$set(
+  fig.width = 7,
+  fig.height = 4.5,
+  fig.align = "center"
+)
+```
+
+```{r}
+#| label: leitura-dados
+
+dados_A <- read.csv("item_A_solicitacoes.csv")
+dados_B <- read.csv("item_B_falhas.csv")
+dados_C <- read.csv("item_C_germinacao.csv")
+dados_D <- read.csv("item_D_tempo_processo.csv")
+dados_E <- read.csv("item_E_custo_reparo.csv")
+```
+
+# Item A: solicitações de atendimento
+
+A variável resposta é `solicitacoes` e a covariável é `usuarios_mil`.
+
+## (a) Suporte da resposta
+
+Como `solicitacoes` é uma contagem, seu suporte natural é
+
+$$
+\{0,1,2,\ldots\}.
+$$
+
+O comando abaixo mostra o intervalo observado na amostra.
+
+```{r}
+#| label: a-suporte
+
+names(dados_A)
+head(dados_A)
+range(dados_A$solicitacoes)
+```
+
+## (b) Modelo linear Normal e diagnóstico
+
+```{r}
+#| label: a-modelo-normal
+
+mN_A <- lm(solicitacoes ~ usuarios_mil, data = dados_A)
+summary(mN_A)
+```
+
+```{r}
+#| label: a-diagnostico-normal
+#| fig-cap: "Diagnósticos do modelo Normal do item A."
+
+rN_A <- rstudent(mN_A)
+
+par(mfrow = c(1, 2))
+
+plot(
+  fitted(mN_A), rN_A,
+  xlab = "Valores ajustados",
+  ylab = "Resíduos studentizados",
+  main = "Resíduos × ajustados"
+)
+abline(h = 0, lty = 2)
+
+qqnorm(rN_A, main = "QQ-plot")
+qqline(rN_A)
+
+par(mfrow = c(1, 1))
+```
+
+**Comentário sobre os gráficos:** no gráfico de resíduos studentizados versus
+valores ajustados, os pontos ficam distribuídos em torno de zero e não formam
+uma curvatura sistemática. A amplitude vertical é semelhante nos diferentes
+níveis ajustados, embora pareça um pouco maior no nível mais alto. Portanto, o
+gráfico não apresenta evidência forte de não linearidade ou de variância não
+constante. No QQ-plot, quase todos os pontos ficam próximos da reta de
+referência, com apenas pequenas diferenças nas caudas. Assim, a hipótese de
+normalidade dos erros parece razoável e o ajuste Normal é adequado como
+descrição inicial destes dados.
+
+## (c) Média e intervalo pelo modelo Normal
+
+Para um bloco com 32 mil usuários conectados:
+
+```{r}
+#| label: a-media-normal
+
+novo_A <- data.frame(usuarios_mil = 32)
+
+icN_A <- predict(
+  mN_A,
+  newdata = novo_A,
+  interval = "confidence",
+  level = 0.95
+)
+
+icN_A
+```
+
+## (d) Modelo Poisson com ligação log
+
+Como a resposta é uma contagem, ajustamos um modelo Poisson. A ligação
+canônica é a ligação log:
+
+$$
+\log\{E(Y\mid X=x)\}=\beta_0+\beta_1x.
+$$
+
+```{r}
+#| label: a-modelo-poisson
+
+m2_A <- glm(
+  solicitacoes ~ usuarios_mil,
+  data = dados_A,
+  family = poisson(link = "log")
+)
+
+summary(m2_A)
+```
+
+## (e) Média e intervalo pelo modelo Poisson
+
+O intervalo é construído na escala da ligação e transformado de volta para a
+escala da resposta com a inversa da ligação.
+
+```{r}
+#| label: a-media-poisson
+
+p_A <- predict(
+  m2_A,
+  newdata = novo_A,
+  type = "link",
+  se.fit = TRUE
+)
+
+inv_A <- family(m2_A)$linkinv
+z <- qnorm(0.975)
+
+ic2_A <- c(
+  pontual = inv_A(p_A$fit),
+  LI95 = inv_A(p_A$fit - z * p_A$se.fit),
+  LS95 = inv_A(p_A$fit + z * p_A$se.fit)
+)
+
+ic2_A
+
+comparacao_A <- rbind(
+  Normal = as.numeric(icN_A[1, c("fit", "lwr", "upr")]),
+  Poisson = as.numeric(ic2_A)
+)
+colnames(comparacao_A) <- c("pontual", "LI95", "LS95")
+comparacao_A
+```
+
+## (f) Dados e médias ajustadas
+
+```{r}
+#| label: a-comparacao-grafica
+#| fig-cap: "Solicitações observadas e médias ajustadas pelos modelos Normal e Poisson."
+
+grade_A <- data.frame(
+  usuarios_mil = seq(
+    min(dados_A$usuarios_mil),
+    max(dados_A$usuarios_mil),
+    length.out = 200
+  )
+)
+
+yN_A <- predict(mN_A, newdata = grade_A)
+y2_A <- predict(m2_A, newdata = grade_A, type = "response")
+
+plot(
+  dados_A$usuarios_mil,
+  dados_A$solicitacoes,
+  xlab = "Usuários conectados (milhares)",
+  ylab = "Novas solicitações",
+  pch = 19,
+  col = "gray40"
+)
+lines(grade_A$usuarios_mil, yN_A, lwd = 2, col = "blue")
+lines(
+  grade_A$usuarios_mil, y2_A,
+  lwd = 2, lty = 2, col = "red"
+)
+legend(
+  "topleft",
+  legend = c("Normal", "Poisson"),
+  lty = c(1, 2),
+  lwd = 2,
+  col = c("blue", "red"),
+  bty = "n"
+)
+```
+
+**Comparação dos ajustes:** as curvas dos modelos Normal e Poisson são muito
+próximas em toda a faixa observada. A média do modelo Normal é uma reta,
+enquanto a ligação log torna a média do modelo Poisson ligeiramente curva. O
+Poisson fica um pouco acima do Normal nas extremidades e um pouco abaixo na
+região intermediária, mas essas diferenças são pequenas diante da dispersão
+dos pontos. Portanto, os dois modelos descrevem de forma semelhante o
+crescimento do número médio de solicitações conforme aumenta o número de
+usuários conectados. Este gráfico, isoladamente, não fornece uma diferença
+visual forte a favor de um dos dois ajustes.
+
+# Item B: falhas de equipamentos
+
+A variável resposta é `falhas` e a covariável é
+`horas_uso_centenas`.
+
+## (a) Suporte da resposta
+
+Como `falhas` é uma contagem, seu suporte natural é
+
+$$
+\{0,1,2,\ldots\}.
+$$
+
+```{r}
+#| label: b-suporte
+
+names(dados_B)
+head(dados_B)
+range(dados_B$falhas)
+```
+
+## (b) Modelo linear Normal e diagnóstico
+
+```{r}
+#| label: b-modelo-normal
+
+mN_B <- lm(falhas ~ horas_uso_centenas, data = dados_B)
+summary(mN_B)
+```
+
+```{r}
+#| label: b-diagnostico-normal
+#| fig-cap: "Diagnósticos do modelo Normal do item B."
+
+rN_B <- rstudent(mN_B)
+
+par(mfrow = c(1, 2))
+
+plot(
+  fitted(mN_B), rN_B,
+  xlab = "Valores ajustados",
+  ylab = "Resíduos studentizados",
+  main = "Resíduos × ajustados"
+)
+abline(h = 0, lty = 2)
+
+qqnorm(rN_B, main = "QQ-plot")
+qqline(rN_B)
+
+par(mfrow = c(1, 1))
+```
+
+**Comentário sobre os gráficos:** No gráfico de resíduos studentizados versus valores ajustados, observa-se que a dispersão dos resíduos aumenta à medida que os valores ajustados crescem. Para valores ajustados próximos de zero, os resíduos apresentam pequena amplitude, enquanto, para os maiores valores ajustados, aparecem resíduos entre aproximadamente \(-2{,}5\) e \(4\). Esse formato de abertura indica que a variância não é constante, contrariando a hipótese de homocedasticidade do modelo linear Normal. Além disso, há um resíduo studentizado próximo de 4, indicando uma observação muito discrepante em relação ao que o modelo Normal prevê.
+No QQ-plot, os pontos ficam próximos da reta apenas na região central. Na cauda superior, eles se afastam claramente para cima, e o maior resíduo apresenta um desvio especialmente acentuado. Esse comportamento indica assimetria à direita e uma cauda superior mais pesada do que a esperada sob uma distribuição Normal. Portanto, os dois gráficos apresentam evidências de que as hipóteses de variância constante e normalidade dos erros não são adequadas para esses dados. Esse resultado é coerente com o fato de a resposta ser uma contagem: conforme aumenta o número médio de falhas, sua variabilidade também tende a aumentar.
+
+## (c) Média e intervalo pelo modelo Normal
+
+Para 4,5 centenas de horas de uso, isto é, 450 horas:
+
+```{r}
+#| label: b-media-normal
+
+novo_B <- data.frame(horas_uso_centenas = 4.5)
+
+icN_B <- predict(
+  mN_B,
+  newdata = novo_B,
+  interval = "confidence",
+  level = 0.95
+)
+
+icN_B
+```
+
+## (d) Modelo Poisson com ligação log
+
+```{r}
+#| label: b-modelo-poisson
+
+m2_B <- glm(
+  falhas ~ horas_uso_centenas,
+  data = dados_B,
+  family = poisson(link = "log")
+)
+
+summary(m2_B)
+```
+
+## (e) Média e intervalo pelo modelo Poisson
+
+```{r}
+#| label: b-media-poisson
+
+p_B <- predict(
+  m2_B,
+  newdata = novo_B,
+  type = "link",
+  se.fit = TRUE
+)
+
+inv_B <- family(m2_B)$linkinv
+z <- qnorm(0.975)
+
+ic2_B <- c(
+  pontual = inv_B(p_B$fit),
+  LI95 = inv_B(p_B$fit - z * p_B$se.fit),
+  LS95 = inv_B(p_B$fit + z * p_B$se.fit)
+)
+
+ic2_B
+
+comparacao_B <- rbind(
+  Normal = as.numeric(icN_B[1, c("fit", "lwr", "upr")]),
+  Poisson = as.numeric(ic2_B)
+)
+colnames(comparacao_B) <- c("pontual", "LI95", "LS95")
+comparacao_B
+```
+
+## (f) Dados e médias ajustadas
+
+```{r}
+#| label: b-comparacao-grafica
+#| fig-cap: "Falhas observadas e médias ajustadas pelos modelos Normal e Poisson."
+
+grade_B <- data.frame(
+  horas_uso_centenas = seq(
+    min(dados_B$horas_uso_centenas),
+    max(dados_B$horas_uso_centenas),
+    length.out = 200
+  )
+)
+
+yN_B <- predict(mN_B, newdata = grade_B)
+y2_B <- predict(m2_B, newdata = grade_B, type = "response")
+
+plot(
+  dados_B$horas_uso_centenas,
+  dados_B$falhas,
+  xlab = "Centenas de horas de uso",
+  ylab = "Número de falhas",
+  pch = 19,
+  col = "gray40"
+)
+lines(grade_B$horas_uso_centenas, yN_B, lwd = 2, col = "blue")
+lines(
+  grade_B$horas_uso_centenas, y2_B,
+  lwd = 2, lty = 2, col = "red"
+)
+legend(
+  "topleft",
+  legend = c("Normal", "Poisson"),
+  lty = c(1, 2),
+  lwd = 2,
+  col = c("blue", "red"),
+  bty = "n"
+)
+```
+
+**Comparação dos ajustes:** Os dois modelos indicam que o número médio de falhas aumenta com o número de horas de uso. O modelo Normal produz uma reta, enquanto o modelo Poisson com ligação log produz uma curva crescente e ligeiramente convexa. Para os menores tempos de uso, o modelo Poisson estima uma média positiva e acompanha melhor o comportamento das contagens observadas. Na região intermediária, a curva Poisson fica abaixo da reta do modelo Normal; para os maiores tempos de uso, ela cresce mais rapidamente e ultrapassa a reta.
+Embora as duas curvas representem a tendência geral de crescimento, o modelo Poisson é mais apropriado para esses dados. A resposta assume apenas valores inteiros não negativos, e o modelo Poisson respeita esse suporte e permite que a variância aumente com a média. O modelo Normal, além de tratar a resposta como contínua, apresentou nos gráficos de diagnóstico aumento da dispersão dos resíduos e forte afastamento da normalidade na cauda superior. Assim, a comparação gráfica, juntamente com a análise dos resíduos, favorece o modelo Poisson para descrever o número médio de falhas em função das horas de uso.
+
+# Item C: germinação de sementes
+
+A variável resposta pedida é `germinadas`; cada lote contém 12 sementes e a
+covariável é `dose`.
+
+## (a) Suporte da resposta
+
+Como cada lote tem 12 sementes, o número de sementes germinadas pode assumir
+os valores
+
+$$
+\{0,1,2,\ldots,12\}.
+$$
+
+```{r}
+#| label: c-suporte
+
+names(dados_C)
+head(dados_C)
+unique(dados_C$total_sementes)
+range(dados_C$germinadas)
+```
+
+## (b) Modelo linear Normal e diagnóstico
+
+```{r}
+#| label: c-modelo-normal
+
+mN_C <- lm(germinadas ~ dose, data = dados_C)
+summary(mN_C)
+```
+
+```{r}
+#| label: c-diagnostico-normal
+#| fig-cap: "Diagnósticos do modelo Normal do item C."
+
+rN_C <- rstudent(mN_C)
+
+par(mfrow = c(1, 2))
+
+plot(
+  fitted(mN_C), rN_C,
+  xlab = "Valores ajustados",
+  ylab = "Resíduos studentizados",
+  main = "Resíduos × ajustados"
+)
+abline(h = 0, lty = 2)
+
+qqnorm(rN_C, main = "QQ-plot")
+qqline(rN_C)
+
+par(mfrow = c(1, 1))
+```
+
+**Comentário sobre os gráficos:** No gráfico de resíduos studentizados versus valores ajustados, observa-se um comportamento incompatível com as hipóteses do modelo linear Normal. Para os menores valores ajustados, os resíduos são predominantemente positivos, pois o modelo Normal chega a estimar um número médio negativo de sementes germinadas, enquanto a resposta observada não pode ser menor que zero. Para os maiores valores ajustados, os resíduos são predominantemente negativos, pois o modelo chega a estimar médias superiores a 12, embora cada lote contenha apenas 12 sementes. Além disso, a dispersão dos resíduos é menor nas extremidades e maior na região central, indicando que a variância não é constante. Esse comportamento é esperado em uma resposta binomial, cuja variância depende da probabilidade de germinação e tende a ser menor quando a probabilidade está próxima de zero ou de um.
+No QQ-plot, aparecem vários agrupamentos horizontais de pontos, decorrentes do caráter discreto da resposta, e há afastamentos da reta de referência, principalmente na cauda superior. Destaca-se ainda um resíduo studentizado maior que 4, indicando uma observação muito acima da média prevista pelo modelo Normal. Assim, os gráficos indicam violações das hipóteses de normalidade e variância constante. O modelo Normal também não respeita os limites naturais da resposta, que deve permanecer entre zero e 12 sementes germinadas.
+
+## (c) Média e intervalo pelo modelo Normal
+
+Para `dose = 0.5`:
+
+```{r}
+#| label: c-media-normal
+
+novo_C <- data.frame(dose = 0.5)
+
+icN_C <- predict(
+  mN_C,
+  newdata = novo_C,
+  interval = "confidence",
+  level = 0.95
+)
+
+icN_C
+```
+
+## (d) Modelo binomial agrupado com ligação logito
+
+Em cada lote há 12 ensaios, e cada semente pode germinar ou não. Por isso,
+usamos a resposta binomial agrupada sugerida na folha de apoio:
+
+$$
+\operatorname{logit}(p)
+=\log\left(\frac{p}{1-p}\right)
+=\beta_0+\beta_1\,\text{dose}.
+$$
+
+```{r}
+#| label: c-modelo-binomial
+
+m2_C <- glm(
+  cbind(germinadas, total_sementes - germinadas) ~ dose,
+  data = dados_C,
+  family = binomial(link = "logit")
+)
+
+summary(m2_C)
+```
+
+## (e) Número médio e intervalo pelo modelo binomial
+
+A inversa da ligação fornece a probabilidade estimada de germinação. Como o
+enunciado pede o **número médio de sementes germinadas**, multiplicamos a
+estimativa e os limites por 12.
+
+```{r}
+#| label: c-media-binomial
+
+p_C <- predict(
+  m2_C,
+  newdata = novo_C,
+  type = "link",
+  se.fit = TRUE
+)
+
+inv_C <- family(m2_C)$linkinv
+z <- qnorm(0.975)
+
+ic_prob_C <- c(
+  pontual = inv_C(p_C$fit),
+  LI95 = inv_C(p_C$fit - z * p_C$se.fit),
+  LS95 = inv_C(p_C$fit + z * p_C$se.fit)
+)
+
+ic2_C <- 12 * ic_prob_C
+
+ic_prob_C
+ic2_C
+
+comparacao_C <- rbind(
+  Normal = as.numeric(icN_C[1, c("fit", "lwr", "upr")]),
+  Binomial = as.numeric(ic2_C)
+)
+colnames(comparacao_C) <- c("pontual", "LI95", "LS95")
+comparacao_C
+```
+
+## (f) Dados e médias ajustadas
+
+```{r}
+#| label: c-comparacao-grafica
+#| fig-cap: "Germinação observada e médias ajustadas pelos modelos Normal e binomial."
+
+grade_C <- data.frame(
+  dose = seq(
+    min(dados_C$dose),
+    max(dados_C$dose),
+    length.out = 200
+  )
+)
+
+yN_C <- predict(mN_C, newdata = grade_C)
+y2_C <- 12 * predict(m2_C, newdata = grade_C, type = "response")
+
+plot(
+  dados_C$dose,
+  dados_C$germinadas,
+  xlab = "Dose",
+  ylab = "Número de sementes germinadas",
+  pch = 19,
+  col = "gray40",
+  ylim = c(0, 12)
+)
+lines(grade_C$dose, yN_C, lwd = 2, col = "blue")
+lines(
+  grade_C$dose, y2_C,
+  lwd = 2, lty = 2, col = "red"
+)
+legend(
+  "topleft",
+  legend = c("Normal", "Binomial"),
+  lty = c(1, 2),
+  lwd = 2,
+  col = c("blue", "red"),
+  bty = "n"
+)
+```
+
+**Comparação dos ajustes:** O modelo Normal produz uma reta crescente, enquanto o modelo binomial com ligação logito produz uma curva em forma de “S”. Na região central, próxima de dose = 0, as duas médias ajustadas são semelhantes. Entretanto, nas doses negativas, o modelo binomial se aproxima gradualmente de zero e, nas doses positivas, aproxima-se gradualmente de 12. Esse comportamento acompanha melhor o padrão observado nos dados.
+A reta do modelo Normal estima uma média negativa para a menor dose e ultrapassa 12 para as maiores doses. Essas previsões não são admissíveis, pois o número de sementes germinadas deve pertencer ao conjunto \(\{0,1,\ldots,12\}\). O modelo binomial, por sua vez, mantém a média ajustada entre zero e 12 e representa a estabilização observada nas extremidades. Portanto, embora o modelo Normal acompanhe aproximadamente a tendência na região central, o modelo binomial com ligação logito é claramente mais adequado, pois respeita o suporte da resposta, permite variância dependente da média e descreve a relação não linear entre a dose e a germinação.
+
+# Item D: tempo de execução do processo
+
+A variável resposta é `tempo_seg` e a covariável é `carga_kg`.
+
+## (a) Suporte da resposta
+
+O tempo é uma variável contínua positiva, com suporte
+
+$$
+(0,\infty).
+$$
+
+```{r}
+#| label: d-suporte
+
+names(dados_D)
+head(dados_D)
+range(dados_D$tempo_seg)
+```
+
+## (b) Modelo linear Normal e diagnóstico
+
+```{r}
+#| label: d-modelo-normal
+
+mN_D <- lm(tempo_seg ~ carga_kg, data = dados_D)
+summary(mN_D)
+```
+
+```{r}
+#| label: d-diagnostico-normal
+#| fig-cap: "Diagnósticos do modelo Normal do item D."
+
+rN_D <- rstudent(mN_D)
+
+par(mfrow = c(1, 2))
+
+plot(
+  fitted(mN_D), rN_D,
+  xlab = "Valores ajustados",
+  ylab = "Resíduos studentizados",
+  main = "Resíduos × ajustados"
+)
+abline(h = 0, lty = 2)
+
+qqnorm(rN_D, main = "QQ-plot")
+qqline(rN_D)
+
+par(mfrow = c(1, 1))
+```
+
+**Comentário sobre os gráficos:** No gráfico de resíduos studentizados versus valores ajustados, os pontos encontram-se distribuídos acima e abaixo de zero, sem formar uma curvatura ou outro padrão sistemático. A amplitude vertical dos resíduos é relativamente semelhante nos diferentes valores ajustados, sem um formato claro de funil. Isso indica que as hipóteses de linearidade e variância aproximadamente constante parecem razoáveis. Existem algumas observações com resíduos de módulo superior a 2, mas elas aparecem nas duas direções e não caracterizam, por si só, um problema grave no ajuste.
+No QQ-plot, a maior parte dos pontos fica próxima da reta de referência. Há pequenos afastamentos nas caudas, sobretudo em algumas observações extremas, mas não se observa uma discrepância acentuada ou sistemática. Portanto, os gráficos não apresentam evidência forte contra a normalidade dos erros. De maneira geral, o modelo linear Normal fornece um ajuste adequado para descrever a relação entre a carga e o tempo médio de execução.
+
+## (c) Média e intervalo pelo modelo Normal
+
+Para uma carga de 22,5 kg:
+
+```{r}
+#| label: d-media-normal
+
+novo_D <- data.frame(carga_kg = 22.5)
+
+icN_D <- predict(
+  mN_D,
+  newdata = novo_D,
+  interval = "confidence",
+  level = 0.95
+)
+
+icN_D
+```
+
+## (d) Modelo Gamma com ligação log
+
+Como a resposta é contínua e positiva, usamos a distribuição Gamma com
+ligação log:
+
+$$
+\log\{E(Y\mid X=x)\}=\beta_0+\beta_1x.
+$$
+
+```{r}
+#| label: d-modelo-gamma
+
+m2_D <- glm(
+  tempo_seg ~ carga_kg,
+  data = dados_D,
+  family = Gamma(link = "log")
+)
+
+summary(m2_D)
+```
+
+## (e) Média e intervalo pelo modelo Gamma
+
+```{r}
+#| label: d-media-gamma
+
+p_D <- predict(
+  m2_D,
+  newdata = novo_D,
+  type = "link",
+  se.fit = TRUE
+)
+
+inv_D <- family(m2_D)$linkinv
+z <- qnorm(0.975)
+
+ic2_D <- c(
+  pontual = inv_D(p_D$fit),
+  LI95 = inv_D(p_D$fit - z * p_D$se.fit),
+  LS95 = inv_D(p_D$fit + z * p_D$se.fit)
+)
+
+ic2_D
+
+comparacao_D <- rbind(
+  Normal = as.numeric(icN_D[1, c("fit", "lwr", "upr")]),
+  Gamma = as.numeric(ic2_D)
+)
+colnames(comparacao_D) <- c("pontual", "LI95", "LS95")
+comparacao_D
+```
+
+## (f) Dados e médias ajustadas
+
+```{r}
+#| label: d-comparacao-grafica
+#| fig-cap: "Tempos observados e médias ajustadas pelos modelos Normal e Gamma."
+
+grade_D <- data.frame(
+  carga_kg = seq(
+    min(dados_D$carga_kg),
+    max(dados_D$carga_kg),
+    length.out = 200
+  )
+)
+
+yN_D <- predict(mN_D, newdata = grade_D)
+y2_D <- predict(m2_D, newdata = grade_D, type = "response")
+
+plot(
+  dados_D$carga_kg,
+  dados_D$tempo_seg,
+  xlab = "Carga (kg)",
+  ylab = "Tempo de execução (segundos)",
+  pch = 19,
+  col = "gray40"
+)
+lines(grade_D$carga_kg, yN_D, lwd = 2, col = "blue")
+lines(
+  grade_D$carga_kg, y2_D,
+  lwd = 2, lty = 2, col = "red"
+)
+legend(
+  "topleft",
+  legend = c("Normal", "Gamma"),
+  lty = c(1, 2),
+  lwd = 2,
+  col = c("blue", "red"),
+  bty = "n"
+)
+```
+
+**Comparação dos ajustes:** As curvas ajustadas pelos modelos Normal e Gamma são muito próximas em toda a faixa observada. O modelo Normal produz uma reta crescente, enquanto o modelo Gamma com ligação log produz uma curva ligeiramente convexa. A curva Gamma fica um pouco acima da reta nas extremidades e um pouco abaixo na região intermediária, mas essas diferenças são pequenas quando comparadas à dispersão dos tempos observados em cada nível de carga.
+Assim, os dois modelos descrevem de maneira semelhante o aumento do tempo médio de execução conforme a carga aumenta. Os gráficos de resíduos indicam que o modelo Normal apresenta um ajuste razoável, de modo que não há uma vantagem visual clara do modelo Gamma. Entretanto, o modelo Gamma possui a vantagem de respeitar diretamente o suporte positivo do tempo de execução, produzindo apenas médias positivas. Com base nos gráficos apresentados, ambos os modelos são plausíveis e levam a conclusões semelhantes dentro da faixa de cargas observada.
+
+# Item E: custo de reparo
+
+A variável resposta é `custo_reparo` e a covariável é `idade_anos`.
+
+## (a) Suporte da resposta
+
+O custo de reparo é uma variável contínua positiva, com suporte
+
+$$
+(0,\infty).
+$$
+
+```{r}
+#| label: e-suporte
+
+names(dados_E)
+head(dados_E)
+range(dados_E$custo_reparo)
+```
+
+## (b) Modelo linear Normal e diagnóstico
+
+```{r}
+#| label: e-modelo-normal
+
+mN_E <- lm(custo_reparo ~ idade_anos, data = dados_E)
+summary(mN_E)
+```
+
+```{r}
+#| label: e-diagnostico-normal
+#| fig-cap: "Diagnósticos do modelo Normal do item E."
+
+rN_E <- rstudent(mN_E)
+
+par(mfrow = c(1, 2))
+
+plot(
+  fitted(mN_E), rN_E,
+  xlab = "Valores ajustados",
+  ylab = "Resíduos studentizados",
+  main = "Resíduos × ajustados"
+)
+abline(h = 0, lty = 2)
+
+qqnorm(rN_E, main = "QQ-plot")
+qqline(rN_E)
+
+par(mfrow = c(1, 1))
+```
+
+**Comentário sobre os gráficos:** No gráfico de resíduos studentizados versus valores ajustados, observa-se um aumento muito acentuado da dispersão à medida que os valores ajustados crescem. Para custos ajustados menores, os resíduos permanecem próximos de zero; para os maiores custos ajustados, a amplitude dos resíduos se torna muito maior. Esse formato de funil fornece evidência clara de que a variância não é constante. Também aparecem resíduos studentizados positivos muito elevados, incluindo valores próximos de 4 e 6, enquanto os resíduos negativos são consideravelmente menos extremos. Essa assimetria indica que alguns custos de reparo são muito maiores do que os previstos pelo modelo Normal.
+O QQ-plot confirma esse problema. Os pontos apresentam alguma proximidade com a reta na região central, mas se afastam fortemente na cauda superior. As maiores observações ficam muito acima da reta de referência, indicando assimetria à direita e uma cauda superior muito mais pesada do que a esperada sob uma distribuição Normal. Portanto, as hipóteses de variância constante e normalidade dos erros não são adequadas para esses dados, e o modelo linear Normal não descreve satisfatoriamente a distribuição dos custos de reparo.
+
+## (c) Média e intervalo pelo modelo Normal
+
+Para um equipamento com 6 anos de idade:
+
+```{r}
+#| label: e-media-normal
+
+novo_E <- data.frame(idade_anos = 6)
+
+icN_E <- predict(
+  mN_E,
+  newdata = novo_E,
+  interval = "confidence",
+  level = 0.95
+)
+
+icN_E
+```
+
+## (d) Modelo Gamma com ligação log
+
+```{r}
+#| label: e-modelo-gamma
+
+m2_E <- glm(
+  custo_reparo ~ idade_anos,
+  data = dados_E,
+  family = Gamma(link = "log")
+)
+
+summary(m2_E)
+```
+
+## (e) Média e intervalo pelo modelo Gamma
+
+```{r}
+#| label: e-media-gamma
+
+p_E <- predict(
+  m2_E,
+  newdata = novo_E,
+  type = "link",
+  se.fit = TRUE
+)
+
+inv_E <- family(m2_E)$linkinv
+z <- qnorm(0.975)
+
+ic2_E <- c(
+  pontual = inv_E(p_E$fit),
+  LI95 = inv_E(p_E$fit - z * p_E$se.fit),
+  LS95 = inv_E(p_E$fit + z * p_E$se.fit)
+)
+
+ic2_E
+
+comparacao_E <- rbind(
+  Normal = as.numeric(icN_E[1, c("fit", "lwr", "upr")]),
+  Gamma = as.numeric(ic2_E)
+)
+colnames(comparacao_E) <- c("pontual", "LI95", "LS95")
+comparacao_E
+```
+
+## (f) Dados e médias ajustadas
+
+```{r}
+#| label: e-comparacao-grafica
+#| fig-cap: "Custos observados e médias ajustadas pelos modelos Normal e Gamma."
+
+grade_E <- data.frame(
+  idade_anos = seq(
+    min(dados_E$idade_anos),
+    max(dados_E$idade_anos),
+    length.out = 200
+  )
+)
+
+yN_E <- predict(mN_E, newdata = grade_E)
+y2_E <- predict(m2_E, newdata = grade_E, type = "response")
+
+plot(
+  dados_E$idade_anos,
+  dados_E$custo_reparo,
+  xlab = "Idade do equipamento (anos)",
+  ylab = "Custo do reparo",
+  pch = 19,
+  col = "gray40"
+)
+lines(grade_E$idade_anos, yN_E, lwd = 2, col = "blue")
+lines(
+  grade_E$idade_anos, y2_E,
+  lwd = 2, lty = 2, col = "red"
+)
+legend(
+  "topleft",
+  legend = c("Normal", "Gamma"),
+  lty = c(1, 2),
+  lwd = 2,
+  col = c("blue", "red"),
+  bty = "n"
+)
+```
+
+**Comparação dos ajustes:** Os dois modelos indicam que o custo médio do reparo aumenta com a idade do equipamento. O modelo Normal produz uma reta crescente, enquanto o modelo Gamma com ligação log produz uma curva crescente e convexa. A curva Gamma fica acima da reta nas idades menores, abaixo dela na região intermediária e volta a ultrapassá-la para os equipamentos mais antigos. Esse comportamento representa um crescimento proporcional do custo médio e permite que o aumento se torne mais rápido conforme o equipamento envelhece.
+O modelo Gamma é mais compatível com as características observadas nos dados. O custo de reparo é uma variável contínua e positiva, e sua dispersão aumenta consideravelmente com a média. A distribuição Gamma respeita o suporte positivo da resposta e permite que a variância aumente com o quadrado da média condicional. Além disso, sua assimetria à direita é mais apropriada para acomodar custos excepcionalmente altos. Embora nenhuma das curvas reproduza individualmente todas as observações extremas, o modelo Gamma representa melhor a forma crescente, positiva e assimétrica dos custos. Portanto, a comparação gráfica e os diagnósticos do modelo Normal favorecem o uso do modelo Gamma com ligação log.

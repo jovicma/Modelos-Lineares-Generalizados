@@ -1,0 +1,792 @@
+---
+title: "Laboratório aplicado: sobredispersão e diagnóstico em MLG"
+subtitle: "Modelos de contagem, regressão logística e especificação da média"
+author: "João Victor Barboza, Hélio Trinas e Laira"
+lang: pt-BR
+format:
+  pdf:
+    toc: true
+    toc-title: "Conteúdo"
+    documentclass: article
+    fontsize: 11pt
+    geometry:
+      - top=2cm
+      - bottom=2cm
+      - left=2cm
+      - right=2cm
+    pdf-engine: xelatex
+execute:
+  echo: true
+  message: false
+  warning: false
+  error: false
+editor: source
+---
+
+```{r}
+#| label: configuracao
+#| include: false
+options(digits = 5, scipen = 5)
+knitr::opts_chunk$set(fig.width = 7, fig.height = 4.5, fig.align = "center")
+dir.create("figuras", showWarnings = FALSE)
+```
+
+# Preparação
+
+As três bases do laboratório são simuladas. Os dados foram lidos sem alterações
+dos registros originais. No relatório, a interpretação é associativa e as
+comparações são condicionais às especificações adotadas.
+
+```{r}
+#| label: leitura
+dados1 <- read.csv("dados_diagnostico_contagens.csv")
+dados2 <- read.csv("dados_diagnostico_logistico.csv")
+dados3 <- read.csv("dados_diagnostico_media.csv")
+
+stopifnot(
+  nrow(dados1) == 720L, nrow(dados2) == 1400L, nrow(dados3) == 240L,
+  !anyNA(dados1), !anyNA(dados2), !anyNA(dados3),
+  all(dados1$horas_operacao > 0),
+  all(dados2$internacao %in% 0:1),
+  setequal(unique(dados2$amostra), c("ajuste", "validacao")),
+  sum(dados2$amostra == "ajuste") == 840L,
+  sum(dados2$amostra == "validacao") == 560L
+)
+
+data.frame(
+  base = c("Contagens", "Logística", "Média"),
+  observacoes = c(nrow(dados1), nrow(dados2), nrow(dados3)),
+  variaveis = c(ncol(dados1), ncol(dados2), ncol(dados3))
+)
+```
+
+# 1. Quantas solicitações a central conseguirá atender?
+
+## 1a. Exploração e regressão de Poisson com exposição
+
+A unidade amostral é região–dia. As horas efetivas de operação são exposição:
+o modelo pressupõe que, mantendo os outros preditores fixos, a média de
+solicitações é proporcional ao período de funcionamento. Seja
+$Y_i=\text{solicitacoes}_i$, $h_i=\text{horas\_operacao}_i$ e
+$\mu_i=E(Y_i\mid X_i,h_i)$. O modelo é
+
+$$
+Y_i\mid X_i,h_i\sim\operatorname{Poisson}(\mu_i),\qquad
+\log\mu_i=\log h_i+\beta_0+
+\beta_1 I(\text{Norte}_i)+\beta_2 I(\text{Sul}_i)
++\beta_3 T_i+\beta_4 C_i+\beta_5 F_i.
+$$
+
+Centro é a região de referência; $T_i$ é a temperatura, $C_i$ a chuva
+e $F_i$ o indicador de fim de semana. A data identifica o registro, mas
+não é uma covariável numérica.
+
+```{r}
+#| label: questao-1-ajuste
+dados1$regiao <- relevel(factor(dados1$regiao), ref = "Centro")
+summary(dados1$solicitacoes)
+aggregate(solicitacoes ~ regiao, data = dados1, FUN = mean)
+range(dados1$horas_operacao)
+
+formula1 <- solicitacoes ~ regiao + temperatura + chuva +
+  fim_semana + offset(log(horas_operacao))
+
+mod_poisson <- glm(formula1, family = poisson(link = "log"), data = dados1)
+summary(mod_poisson)
+```
+
+**Resultado e interpretação:** Foram analisados 720 registros, sem dados
+ausentes. As solicitações variam de 0 a 59, com média 20,04 e variância
+amostral 109,31. As médias por região são 22,18 (Centro), 19,91 (Norte)
+e 18,03 (Sul). As horas de operação variam de 5 a 12.
+
+| Coeficiente | Estimativa Poisson | Erro-padrão |
+|:--|--:|--:|
+| Intercepto | 0,22210 | 0,10578 |
+| Região Norte (vs. Centro) | -0,10501 | 0,01993 |
+| Região Sul (vs. Centro) | -0,20076 | 0,02047 |
+| Temperatura (1 °C) | 0,02527 | 0,00384 |
+| Chuva (1 mm) | 0,01087 | 0,00087 |
+| Fim de semana (vs. dia útil) | -0,21971 | 0,02180 |
+
+Mantidas as demais variáveis, uma hora adicional de exposição eleva a
+média proporcionalmente; um grau Celsius a mais multiplica a taxa de
+solicitações por $\exp(0,02527)\approx1,026$. A taxa no Norte é cerca de
+$e^{-0,10501}\approx0,900$ vez a do Centro. Os erros-padrão de Poisson
+pressupõem variância igual à média e devem ser reavaliados após o diagnóstico.
+
+## 1b. Resíduos de Pearson e de deviance
+
+Os resíduos de Pearson são $r_{P,i}=(y_i-\widehat\mu_i)/\sqrt{\widehat\mu_i}$.
+Os resíduos de deviance incorporam a contribuição de cada observação à
+deviance total. Uma nuvem centrada em zero, sem padrão claro e com dispersão
+aproximadamente compatível com o modelo, é desejável.
+
+```{r}
+#| label: questao-1-graficos
+#| results: hide
+png("figuras/q1_poisson_residuos.png", width = 1800, height = 650, res = 180)
+par(mfrow = c(1, 2), mar = c(4.4, 4.5, 3, 1))
+plot(fitted(mod_poisson), residuals(mod_poisson, type = "pearson"),
+     pch = 16, cex = .48, col = adjustcolor("steelblue4", alpha.f = .40),
+     xlab = "Média ajustada", ylab = "Resíduo de Pearson",
+     main = "Poisson: resíduos de Pearson")
+abline(h = 0, lty = 2)
+plot(fitted(mod_poisson), residuals(mod_poisson, type = "deviance"),
+     pch = 16, cex = .48, col = adjustcolor("firebrick4", alpha.f = .40),
+     xlab = "Média ajustada", ylab = "Resíduo de deviance",
+     main = "Poisson: resíduos de deviance")
+abline(h = 0, lty = 2)
+dev.off()
+```
+
+![Resíduos de Pearson e de deviance do modelo Poisson.](figuras/q1_poisson_residuos.png){width=95%}
+
+**Resultado e interpretação:** Há resíduos positivos e negativos de magnitude
+elevada, com dispersão maior do que a esperada sob Poisson. O problema não é
+apenas a posição da média ajustada: a variabilidade em torno dessa média
+parece subestimada. Os gráficos, isoladamente, não constituem teste formal.
+
+## 1c. Estatística de Pearson e deviance residual
+
+As medidas e suas razões por grau de liberdade residual são
+
+$$
+X_P^2=\sum_i\frac{(y_i-\widehat\mu_i)^2}{\widehat\mu_i},
+\qquad
+D=2\sum_i\left[y_i\log\!\left(\frac{y_i}{\widehat\mu_i}\right)
+-(y_i-\widehat\mu_i)\right].
+$$
+
+Convenciona-se $0\log(0/\mu)=0$.
+
+```{r}
+#| label: questao-1-dispersao
+X2_poisson <- sum(residuals(mod_poisson, type = "pearson")^2)
+D_poisson <- deviance(mod_poisson)
+gl_poisson <- df.residual(mod_poisson)
+phi_P <- X2_poisson / gl_poisson
+
+data.frame(
+  medida = c("Pearson", "Deviance residual"),
+  estatistica = c(X2_poisson, D_poisson),
+  gl = gl_poisson,
+  razao = c(X2_poisson, D_poisson) / gl_poisson
+)
+```
+
+| Medida | Estatística | gl | Razão |
+|:--|--:|--:|--:|
+| Pearson | 2703,82 | 714 | 3,7869 |
+| Deviance | 2634,89 | 714 | 3,6903 |
+
+**Resultado e interpretação:** As duas razões são muito maiores do que 1,
+evidência forte de sobredispersão relativamente à variância Poisson.
+
+## 1d. Teste formal de sobredispersão
+
+Para o teste baseado na estatística de Pearson, consideramos
+
+$$
+H_0:\operatorname{Var}(Y_i\mid X_i)=\mu_i
+\quad\text{versus}\quad
+H_1:\operatorname{Var}(Y_i\mid X_i)>\mu_i.
+$$
+
+Sob $H_0$, e como aproximação assintótica sob independência e especificação
+adequada da média, $X_P^2$ é comparado à cauda superior de uma
+$\chi^2_{714}$.
+
+```{r}
+#| label: questao-1-teste
+p_sobredispersao <- pchisq(X2_poisson, df = gl_poisson,
+                           lower.tail = FALSE)
+data.frame(qui_quadrado = X2_poisson,
+           gl = gl_poisson, p_valor = p_sobredispersao)
+```
+
+**Resultado e interpretação:** $p\approx1,74\times10^{-228}$.
+Rejeitamos $H_0$ ao nível de 5%. O Poisson não representa adequadamente
+a variância dos dados. Como as três regiões são observadas nas mesmas
+datas, dependência compartilhada entre regiões também é possível e não
+é separadamente identificada por esse teste.
+
+## 1e. Modelo quase-Poisson
+
+No quase-Poisson, $E(Y_i\mid X_i)=\mu_i$ permanece igual, mas
+$\operatorname{Var}(Y_i\mid X_i)=\phi\mu_i$, com $\phi$ estimado pelos
+resíduos. Assim, os coeficientes coincidem com os do Poisson e os
+erros-padrão são multiplicados por $\sqrt{\widehat\phi}$.
+
+```{r}
+#| label: questao-1-quase
+mod_quase <- glm(formula1, family = quasipoisson(link = "log"),
+                 data = dados1)
+tab_p <- coef(summary(mod_poisson))
+tab_q <- coef(summary(mod_quase))
+comparacao_ep <- data.frame(
+  termo = rownames(tab_p),
+  coef_Poisson = tab_p[, "Estimate"],
+  EP_Poisson = tab_p[, "Std. Error"],
+  coef_quase = tab_q[, "Estimate"],
+  EP_quase = tab_q[, "Std. Error"]
+)
+comparacao_ep
+summary(mod_quase)$dispersion
+```
+
+**Resultado e interpretação:** A dispersão estimada é
+$\widehat\phi=3,7869$, e o fator de inflação dos erros-padrão é
+$\sqrt{\widehat\phi}=1,946$. O coeficiente da temperatura, por exemplo,
+permanece 0,02527, mas o erro-padrão aumenta de 0,00384 para 0,00748.
+O quase-Poisson melhora a inferência sobre a média sem atribuir uma
+distribuição de probabilidades completa à contagem.
+
+## 1f. Regressão binomial negativa
+
+O modelo binomial negativo NB2 admite
+
+$$
+E(Y_i\mid X_i)=\mu_i,\qquad
+\operatorname{Var}(Y_i\mid X_i)=\mu_i+\frac{\mu_i^2}{\theta},
+$$
+
+com $\theta>0$ estimado. Aqui, o preditor e o offset são os mesmos
+da parte 1a.
+
+```{r}
+#| label: questao-1-binomial-negativa
+mod_nb <- MASS::glm.nb(formula1, data = dados1)
+summary(mod_nb)
+mu_nb <- fitted(mod_nb)
+var_nb <- mu_nb + mu_nb^2 / mod_nb$theta
+X2_nb <- sum((dados1$solicitacoes - mu_nb)^2 / var_nb)
+
+data.frame(
+  modelo = c("Poisson", "Binomial negativa"),
+  AIC = c(AIC(mod_poisson), AIC(mod_nb)),
+  Pearson = c(X2_poisson, X2_nb),
+  razao_Pearson = c(X2_poisson / gl_poisson,
+                    X2_nb / df.residual(mod_nb)),
+  deviance = c(deviance(mod_poisson), deviance(mod_nb))
+)
+mod_nb$theta
+```
+
+```{r}
+#| label: questao-1-compara-graficos
+#| results: hide
+png("figuras/q1_comparacao_residuos.png", width = 1800, height = 650, res = 180)
+par(mfrow = c(1, 2), mar = c(4.4, 4.5, 3, 1))
+plot(fitted(mod_poisson), residuals(mod_poisson, type = "pearson"),
+     pch = 16, cex = .48, col = adjustcolor("steelblue4", alpha.f = .4),
+     xlab = "Média ajustada", ylab = "Resíduo de Pearson",
+     main = "Poisson")
+abline(h = 0, lty = 2)
+plot(mu_nb, (dados1$solicitacoes - mu_nb) / sqrt(var_nb),
+     pch = 16, cex = .48, col = adjustcolor("darkgreen", alpha.f = .4),
+     xlab = "Média ajustada", ylab = "Resíduo de Pearson padronizado",
+     main = "Binomial negativa")
+abline(h = 0, lty = 2)
+dev.off()
+```
+
+![Comparação dos resíduos padronizados.](figuras/q1_comparacao_residuos.png){width=95%}
+
+**Resultado e interpretação:** A binomial negativa estima
+$\widehat\theta\approx7,385$ (ou $\widehat\alpha=1/\theta\approx0,1354$).
+O AIC cai de 6025,47 para 5041,36; a razão de Pearson cai de
+3,787 para aproximadamente 1,04. A escala dos resíduos padronizados
+se torna mais compatível com a variância modelada. **Entre os modelos
+considerados, a binomial negativa descreve melhor a variabilidade**.
+Os valores de deviance de famílias diferentes não devem ser tratados
+como estatísticas diretamente intercambiáveis.
+
+## 1g. Previsão de demanda elevada no Centro
+
+Considere Centro, dia útil, 10 horas de operação, 28 °C e 10 mm de chuva.
+O evento de interesse é $Y>40$, ou seja, pelo menos 41 solicitações.
+
+```{r}
+#| label: questao-1-previsao
+perfil1 <- data.frame(regiao = factor("Centro", levels = levels(dados1$regiao)),
+                      temperatura = 28, chuva = 10, fim_semana = 0,
+                      horas_operacao = 10)
+media_p <- as.numeric(predict(mod_poisson, perfil1, type = "response"))
+media_q <- as.numeric(predict(mod_quase, perfil1, type = "response"))
+media_nb <- as.numeric(predict(mod_nb, perfil1, type = "response"))
+cauda_p <- ppois(40, lambda = media_p, lower.tail = FALSE)
+cauda_nb <- pnbinom(40, size = mod_nb$theta, mu = media_nb,
+                    lower.tail = FALSE)
+data.frame(modelo = c("Poisson", "Quase-Poisson", "Binomial negativa"),
+           media = c(media_p, media_q, media_nb),
+           probabilidade_maior_40 = c(cauda_p, NA, cauda_nb))
+```
+
+| Modelo | Média prevista | $P(Y>40)$ |
+|:--|--:|--:|
+| Poisson | 28,25 | 1,42% |
+| Quase-Poisson | 28,25 | Não definida pela família |
+| Binomial negativa | 28,53 | 15,11% |
+
+**Resultado e interpretação:** Apesar das médias próximas, as probabilidades
+de exceder 40 solicitações são muito diferentes. O quase-Poisson, por
+especificar apenas média e variância, não fornece uma probabilidade de cauda
+exata. **Escolheríamos a binomial negativa para prever dias de demanda
+elevada**, pois ajusta melhor a dispersão e define a distribuição completa
+das contagens. Uma aplicação operacional exigiria também validação
+fora da amostra e atenção à eventual dependência entre regiões.
+
+# 2. Um alerta de internação ajuda a planejar os leitos?
+
+## 2a. Ajuste logístico e razões de chances
+
+O ajuste utiliza exclusivamente os 840 pacientes previamente designados
+ao conjunto de treinamento. Para $p_i=P(Y_i=1\mid X_i)$:
+
+$$
+\log\frac{p_i}{1-p_i}
+=\beta_0+\beta_1\mathrm{idade}_i
++\beta_2\mathrm{frequencia\_cardiaca}_i
++\beta_3\mathrm{saturacao}_i
++\beta_4\mathrm{comorbidades}_i.
+$$
+
+```{r}
+#| label: questao-2-ajuste
+treino <- subset(dados2, amostra == "ajuste")
+validacao <- subset(dados2, amostra == "validacao")
+mod_log <- glm(internacao ~ idade + frequencia_cardiaca +
+                saturacao + comorbidades,
+              data = treino, family = binomial(link = "logit"))
+summary(mod_log)
+data.frame(termo = names(coef(mod_log)),
+           coeficiente = coef(mod_log),
+           razao_chances = exp(coef(mod_log)),
+           IC95_inf = exp(confint.default(mod_log)[, 1]),
+           IC95_sup = exp(confint.default(mod_log)[, 2]))
+```
+
+| Preditor | Coeficiente | Razão de chances (IC 95%) |
+|:--|--:|--:|
+| Idade (1 ano) | 0,03553 | 1,036 (1,024 a 1,049) |
+| Frequência cardíaca (1 bpm) | 0,01931 | 1,019 (1,008 a 1,031) |
+| Saturação (1 ponto percentual) | -0,22256 | 0,800 (0,747 a 0,858) |
+| Comorbidades (1 adicional) | 0,27245 | 1,313 (1,101 a 1,566) |
+
+**Resultado e interpretação:** Mantidas as demais características,
+cada comorbidade adicional está associada a chances estimadas de internação
+31,3% maiores. Um ponto percentual adicional de saturação está associado
+a chances aproximadamente 20,0% menores. Razões de chances não são
+variações equivalentes em probabilidade nem demonstram causalidade.
+
+## 2b. Calibração em oito grupos de 70 pacientes
+
+Calculamos as probabilidades de validação **sem reajustar coeficientes**.
+Ordenamos os 560 pacientes do menor ao maior risco previsto, desempatando
+por identificador, e formamos oito grupos iguais.
+
+```{r}
+#| label: questao-2-calibracao
+validacao$p <- as.numeric(predict(mod_log, newdata = validacao,
+                                 type = "response"))
+validacao <- validacao[order(validacao$p, validacao$id), ]
+validacao$grupo <- rep(1:8, each = 70)
+calibracao <- aggregate(cbind(p, internacao) ~ grupo, data = validacao,
+                        FUN = mean)
+names(calibracao)[2:3] <- c("prob_prevista", "prop_observada")
+calibracao$n <- 70L
+calibracao
+```
+
+```{r}
+#| label: questao-2-grafico-calibracao
+#| results: hide
+png("figuras/q2_calibracao.png", width = 1100, height = 850, res = 170)
+plot(calibracao$prob_prevista, calibracao$prop_observada,
+     xlim = c(0, 1), ylim = c(0, 1), pch = 19, cex = 1.3,
+     col = "steelblue4", xlab = "Probabilidade média prevista",
+     ylab = "Proporção observada", main = "Calibração: oito grupos (n = 70)")
+abline(0, 1, lty = 2)
+text(calibracao$prob_prevista, calibracao$prop_observada,
+     labels = calibracao$grupo, pos = 4, cex = .85)
+dev.off()
+```
+
+![Calibração no conjunto reservado para validação.](figuras/q2_calibracao.png){width=75%}
+
+**Resultado e interpretação:** O risco cresce em geral entre os grupos, mas
+há diferenças de calibração. No grupo 4, a probabilidade média prevista é
+12,87% e a taxa observada é 24,29%. No grupo 8, são 57,45% previstos e
+61,43% observados. O gráfico indica **subestimação em alguns grupos de
+risco baixo/intermediário**, sem uma coincidência perfeita com a diagonal.
+
+## 2c. Curva ROC e área sob a curva
+
+A curva ROC relaciona sensibilidade à taxa de falsos positivos ao variar o
+limiar. A AUC é a probabilidade de um internado, sorteado ao acaso,
+receber escore maior que um não internado, contando empates pela metade.
+
+```{r}
+#| label: questao-2-roc
+y_val <- validacao$internacao
+p_val <- validacao$p
+n_pos <- sum(y_val == 1)
+n_neg <- sum(y_val == 0)
+auc <- (sum(rank(p_val, ties.method = "average")[y_val == 1]) -
+          n_pos * (n_pos + 1) / 2) / (n_pos * n_neg)
+
+limiares_roc <- c(Inf, sort(unique(p_val), decreasing = TRUE), -Inf)
+taxa_vp <- vapply(limiares_roc, function(corte)
+  sum(p_val >= corte & y_val == 1) / n_pos, numeric(1))
+taxa_fp <- vapply(limiares_roc, function(corte)
+  sum(p_val >= corte & y_val == 0) / n_neg, numeric(1))
+auc
+```
+
+```{r}
+#| label: questao-2-grafico-roc
+#| results: hide
+png("figuras/q2_roc.png", width = 1100, height = 850, res = 170)
+plot(taxa_fp, taxa_vp, type = "l", lwd = 2, col = "steelblue4",
+     xlim = c(0, 1), ylim = c(0, 1),
+     xlab = "1 - especificidade", ylab = "Sensibilidade",
+     main = sprintf("ROC de validação (AUC = %.3f)", auc))
+abline(0, 1, lty = 2, col = "gray50")
+dev.off()
+```
+
+![Curva ROC e AUC na validação.](figuras/q2_roc.png){width=75%}
+
+**Resultado e interpretação:** AUC = **0,7207**, discriminação moderada
+e superior ao acaso (AUC 0,5). Discriminar bem não implica calibrar bem:
+a AUC depende essencialmente da ordenação dos escores, enquanto a
+calibração compara probabilidades previstas com frequências observadas.
+
+## 2d. Limiares 0,20 e 0,50
+
+VP = verdadeiro positivo; FN = falso negativo; FP = falso positivo;
+VN = verdadeiro negativo. Sensibilidade é VP/(VP+FN), e especificidade
+é VN/(VN+FP).
+
+```{r}
+#| label: questao-2-limiares
+metricas <- function(corte) {
+  previsto <- as.integer(p_val >= corte)
+  vp <- sum(previsto == 1 & y_val == 1)
+  fn <- sum(previsto == 0 & y_val == 1)
+  fp <- sum(previsto == 1 & y_val == 0)
+  vn <- sum(previsto == 0 & y_val == 0)
+  data.frame(limiar = corte, VP = vp, FN = fn, FP = fp, VN = vn,
+             sensibilidade = vp / (vp + fn),
+             especificidade = vn / (vn + fp))
+}
+rbind(metricas(.20), metricas(.50))
+```
+
+| Limiar | VP | FN | FP | VN | Sensibilidade | Especificidade |
+|--:|--:|--:|--:|--:|--:|--:|
+| 0,20 | 81 | 54 | 131 | 294 | 60,0% | 69,2% |
+| 0,50 | 32 | 103 | 17 | 408 | 23,7% | 96,0% |
+
+**Resultado e interpretação:** Reduzir o limiar de 0,50 para 0,20
+identifica mais 49 internações verdadeiras (VP), mas também sinaliza
+114 pacientes adicionais que não internaram (FP). Assim, diminuir o
+limiar melhora a sensibilidade e piora a especificidade. A decisão operacional
+depende dos custos relativos de perder uma internação e reservar leitos.
+
+## 2e. Distância de Cook e análise de influência
+
+A distância de Cook mede quanto uma observação pode alterar o ajuste,
+considerando resíduo e alavancagem. A regra $4/n$ serve como triagem,
+não como motivo automático para excluir registros.
+
+```{r}
+#| label: questao-2-cook
+cook2 <- cooks.distance(mod_log)
+idx2 <- which.max(cook2)
+id2 <- treino$id[idx2]
+limiar_cook2 <- 4 / nrow(treino)
+mod_log_sem <- glm(formula(mod_log), family = binomial(),
+                   data = treino[-idx2, ])
+data.frame(id = id2, Cook = max(cook2),
+           corte_4n = limiar_cook2, n_acima_4n = sum(cook2 > limiar_cook2))
+data.frame(termo = names(coef(mod_log)),
+           completo = coef(mod_log),
+           sem_id_mais_influente = coef(mod_log_sem),
+           variacao = coef(mod_log_sem) - coef(mod_log))
+```
+
+```{r}
+#| label: questao-2-grafico-cook
+#| results: hide
+png("figuras/q2_cook.png", width = 1400, height = 650, res = 170)
+plot(treino$id, cook2, type = "h", col = "steelblue4",
+     xlab = "ID do paciente no conjunto de ajuste",
+     ylab = "Distância de Cook", main = "Influência no modelo logístico")
+abline(h = limiar_cook2, lty = 2, col = "firebrick")
+dev.off()
+```
+
+![Distância de Cook por paciente.](figuras/q2_cook.png){width=94%}
+
+**Resultado e interpretação:** O maior valor é
+$D_{1390}\approx0,03158$, no paciente de **ID 1390**. O limiar de
+triagem $4/840\approx0,00476$ sinaliza 65 observações. Ao retirar
+somente o paciente de maior influência, os coeficientes das covariáveis
+mudam pouco: idade 0,03553 $\to$ 0,03676; frequência cardíaca
+0,01931 $\to$ 0,02078; saturação $-0,22256\to-0,22856$;
+comorbidades 0,27245 $\to$ 0,28046. A maior variação relativa
+entre esses quatro coeficientes é de aproximadamente 7,6%.
+**A conclusão substantiva é estável**; a retirada é apenas diagnóstico,
+não uma correção automática dos dados.
+
+## 2f. Número esperado e observado de internações
+
+Para $Y_i\in\{0,1\}$, a soma das probabilidades prevê o total esperado
+de internações: $E(\sum_i Y_i\mid X)=\sum_i\widehat p_i$.
+
+```{r}
+#| label: questao-2-total
+data.frame(total_esperado = sum(p_val),
+           total_observado = sum(y_val),
+           diferenca_esperado_menos_observado =
+             sum(p_val) - sum(y_val),
+           n_validacao = nrow(validacao))
+```
+
+**Resultado e interpretação:** O modelo prevê **116,08 internações**,
+contra **135 observadas** entre os 560 pacientes. Portanto,
+**subestimou o total em cerca de 18,92 internações** (14,0% do total
+observado). A capacidade de ordenação dos riscos é útil, mas uma
+recalibração deve ser considerada antes de usá-lo para planejar leitos;
+ela precisaria ser avaliada em nova amostra.
+
+# 3. Quando o modelo não descreve a média?
+
+## 3a. Poisson linear e resíduos em função da temperatura
+
+A duração do atendimento é constante, então não há offset. Centralizamos
+a temperatura em sua média amostral $\overline T=23,68375$ °C e
+definimos $t_i=T_i-\overline T$. No modelo linear:
+
+$$
+Y_i\mid T_i\sim\operatorname{Poisson}(\mu_i),\qquad
+\log\mu_i=\beta_0+\beta_1 t_i.
+$$
+
+```{r}
+#| label: questao-3-linear
+t_ref <- mean(dados3$temperatura)
+dados3$t <- dados3$temperatura - t_ref
+dados3$t2 <- dados3$t^2
+mod_linear <- glm(chamadas ~ t, family = poisson(), data = dados3)
+summary(mod_linear)
+deviance(mod_linear)
+```
+
+**Resultado e interpretação:** O coeficiente linear é 0,00293,
+próximo de zero, mas isso **não** demonstra ausência de associação:
+uma relação curva pode produzir inclinação linear média pequena.
+A deviance residual é **829,07** (238 gl), excessiva para esse ajuste.
+
+## 3b. Termo quadrático e comparação da média
+
+Consideramos o modelo quadrático, que permite curvatura na
+escala do logaritmo da média:
+
+$$
+\log\mu_i=\beta_0+\beta_1t_i+\beta_2t_i^2.
+$$
+
+```{r}
+#| label: questao-3-quadratico
+mod_quadratico <- glm(chamadas ~ t + t2, family = poisson(), data = dados3)
+summary(mod_quadratico)
+comparacao3 <- data.frame(
+  modelo = c("Linear", "Quadrático"),
+  deviance = c(deviance(mod_linear), deviance(mod_quadratico)),
+  gl = c(df.residual(mod_linear), df.residual(mod_quadratico)),
+  Pearson = c(sum(residuals(mod_linear, "pearson")^2),
+              sum(residuals(mod_quadratico, "pearson")^2))
+)
+comparacao3
+anova(mod_linear, mod_quadratico, test = "Chisq")
+```
+
+```{r}
+#| label: questao-3-residuos
+#| results: hide
+png("figuras/q3_residuos.png", width = 1800, height = 680, res = 180)
+par(mfrow = c(1, 2), mar = c(4.4, 4.5, 3, 1))
+plot(dados3$temperatura, residuals(mod_linear, type = "pearson"),
+     pch = 16, cex = .64, col = adjustcolor("steelblue4", alpha.f = .55),
+     xlab = "Temperatura (°C)", ylab = "Resíduo de Pearson",
+     main = "Média linear")
+abline(h = 0, lty = 2)
+plot(dados3$temperatura, residuals(mod_quadratico, type = "pearson"),
+     pch = 16, cex = .64, col = adjustcolor("darkgreen", alpha.f = .55),
+     xlab = "Temperatura (°C)", ylab = "Resíduo de Pearson",
+     main = "Média quadrática")
+abline(h = 0, lty = 2)
+dev.off()
+```
+
+![Resíduos de Pearson antes e depois de incluir temperatura ao quadrado.](figuras/q3_residuos.png){width=95%}
+
+| Medida | Linear | Quadrático |
+|:--|--:|--:|
+| Deviance residual | 829,07 | 438,08 |
+| Graus de liberdade | 238 | 237 |
+| Pearson | 926,75 | 441,69 |
+| Coeficiente $t^2$ | — | 0,010081 |
+
+**Resultado e interpretação:** A redução de deviance é
+$\Delta D=390,99$ por um parâmetro adicional
+($p\approx5,04\times10^{-87}$, sob as hipóteses Poisson).
+Os resíduos do modelo linear exibem padrão curvo, que se reduz bastante
+com $t^2$. A relação estimada tem formato de U na escala da média.
+**O modelo quadrático representa melhor a forma da média**, embora a
+razão de Pearson ainda seja aproximadamente $441,69/237=1,86$:
+há sobredispersão residual, que recomenda cautela nos valores-p Poisson.
+
+## 3c. Influência e reajuste sem observações extremas
+
+Examinamos a distância de Cook **do modelo quadrático**, cuja forma
+da média é a mais adequada. O limite $4/240=0,01667$ marca 26
+observações para inspeção. Como retirar todas elas eliminaria mais de
+10% da amostra, concentramos a análise de sensibilidade nos **quatro
+valores especialmente elevados, $D_i>0,10$**. Essa regra é explícita
+e não pretende classificar automaticamente essas observações como erros.
+
+```{r}
+#| label: questao-3-influencia
+cook3 <- cooks.distance(mod_quadratico)
+limiar_triagem <- 4 / nrow(dados3)
+ids_top <- dados3$id[order(cook3, decreasing = TRUE)[1:10]]
+top_cook <- data.frame(
+  id = ids_top,
+  Cook = cook3[match(ids_top, dados3$id)]
+)
+top_cook
+sum(cook3 > limiar_triagem)
+
+ids_excluidos <- dados3$id[cook3 > .10]
+dados3_sem <- subset(dados3, !(id %in% ids_excluidos))
+mod_quad_sem <- glm(chamadas ~ t + t2, family = poisson(), data = dados3_sem)
+
+data.frame(
+  termo = names(coef(mod_quadratico)),
+  completo = unname(coef(mod_quadratico)),
+  sem_influentes = unname(coef(mod_quad_sem)),
+  diferenca = unname(coef(mod_quad_sem) - coef(mod_quadratico))
+)
+```
+
+```{r}
+#| label: questao-3-cook-grafico
+#| results: hide
+png("figuras/q3_cook.png", width = 1400, height = 650, res = 170)
+plot(dados3$id, cook3, type = "h", col = "steelblue4",
+     xlab = "ID do dia", ylab = "Distância de Cook",
+     main = "Influência no modelo quadrático")
+abline(h = limiar_triagem, lty = 2, col = "firebrick")
+dev.off()
+```
+
+![Distâncias de Cook para o modelo quadrático.](figuras/q3_cook.png){width=95%}
+
+| ID | Distância de Cook |
+|--:|--:|
+| 220 | 0,17467 |
+| 34 | 0,16102 |
+| 83 | 0,14265 |
+| 40 | 0,11855 |
+
+**Resultado e interpretação:** São removidos apenas os IDs
+**34, 40, 83 e 220** na análise de sensibilidade. O coeficiente de
+$t^2$ varia de **0,010081 para 0,009470**, preservando sinal
+e ordem de magnitude. O intercepto passa de 2,98762 para 2,99412,
+e o termo linear de 0,00065 para 0,00048. A curvatura não depende
+exclusivamente das quatro observações mais influentes.
+
+## 3d. Comparação linear versus quadrático com e sem influência
+
+Reajustamos também o modelo linear **na mesma subamostra** sem os
+quatro registros para que a comparação seja válida.
+
+```{r}
+#| label: questao-3-sensibilidade
+mod_linear_sem <- glm(chamadas ~ t, family = poisson(), data = dados3_sem)
+comparacao_sens <- data.frame(
+  amostra = rep(c("Completa", "Sem quatro influentes"), each = 2),
+  modelo = rep(c("Linear", "Quadrático"), 2),
+  deviance = c(deviance(mod_linear), deviance(mod_quadratico),
+               deviance(mod_linear_sem), deviance(mod_quad_sem)),
+  gl = c(df.residual(mod_linear), df.residual(mod_quadratico),
+         df.residual(mod_linear_sem), df.residual(mod_quad_sem))
+)
+comparacao_sens
+anova(mod_linear_sem, mod_quad_sem, test = "Chisq")
+```
+
+```{r}
+#| label: questao-3-curvas
+#| results: hide
+temp_grade <- seq(min(dados3$temperatura), max(dados3$temperatura),
+                  length.out = 200)
+perfil_grade <- data.frame(t = temp_grade - t_ref)
+perfil_grade$t2 <- perfil_grade$t^2
+png("figuras/q3_curvas.png", width = 1800, height = 680, res = 180)
+par(mfrow = c(1, 2), mar = c(4.4, 4.5, 3, 1))
+for (j in 1:2) {
+  dd <- if (j == 1) dados3 else dados3_sem
+  ml <- if (j == 1) mod_linear else mod_linear_sem
+  mq <- if (j == 1) mod_quadratico else mod_quad_sem
+  plot(dd$temperatura, dd$chamadas, pch = 16, cex = .50,
+       col = adjustcolor("gray35", alpha.f = .45),
+       xlab = "Temperatura (°C)", ylab = "Média diária de chamadas",
+       main = if (j == 1) "Amostra completa" else "Sem quatro influentes")
+  lines(temp_grade, predict(ml, perfil_grade, type = "response"),
+        col = "firebrick", lwd = 2)
+  lines(temp_grade, predict(mq, perfil_grade, type = "response"),
+        col = "darkgreen", lwd = 2)
+  legend("top", legend = c("Linear", "Quadrático"),
+         col = c("firebrick", "darkgreen"), lwd = 2, bty = "n", cex = .8)
+}
+dev.off()
+```
+
+![Curvas previstas dos dois modelos, antes e após análise de sensibilidade.](figuras/q3_curvas.png){width=95%}
+
+| Amostra | Deviance linear | Deviance quadrática | Redução |
+|:--|--:|--:|--:|
+| Completa (240 dias) | 829,07 | 438,08 | 390,99 |
+| Sem 4 influentes (236 dias) | 664,42 | 421,13 | 243,29 |
+
+**Resultado e interpretação:** A redução de deviance após a exclusão
+é **243,29** ($p\approx7,54\times10^{-55}$ na aproximação Poisson).
+Portanto, **retirar as observações mais influentes não elimina a
+necessidade do termo quadrático**. A aparente ausência de tendência
+linear é consequência de uma especificação inadequada da média.
+O modelo quadrático ainda apresenta dispersão residual acima da Poisson;
+isso motiva análise futura com quase-Poisson ou binomial negativa,
+sem alterar a conclusão visual sobre a curvatura.
+
+# Conclusões gerais
+
+1. **Contagens:** a média condicionada por covariáveis e exposição pode
+   ser bem especificada e, ainda assim, a hipótese de variância Poisson
+   falhar. A binomial negativa corrige substancialmente a variabilidade,
+   o que muda drasticamente a estimativa do risco de demanda alta.
+2. **Internação:** discriminação e calibração são propriedades diferentes.
+   O modelo logístico ordena razoavelmente os pacientes, mas subestima o
+   total observado de internações na validação. O limiar deve refletir
+   o custo relativo de falsos positivos e falsos negativos.
+3. **Temperatura e chamadas:** a estrutura dos resíduos revela uma
+   relação quadrática omitida. A curvatura permanece após remover os
+   quatro pontos mais influentes em uma análise de sensibilidade.
+
+Os resultados são referentes a dados simulados. As decisões práticas
+exigiriam validação temporal ou externa, avaliação da dependência entre
+observações e análise de desempenho preditivo fora da amostra.

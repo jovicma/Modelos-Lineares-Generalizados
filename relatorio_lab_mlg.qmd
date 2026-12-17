@@ -1,0 +1,802 @@
+---
+title: "Transferência Transgeracional de Renda"
+subtitle: "Laboratório de Modelos de Regressão --- Partes A a D"
+author: "João Victor Barboza e Hélio Trinas"
+date: today
+lang: pt
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    embed-resources: true
+    code-fold: show
+    code-tools: true
+    df-print: kable
+    theme: cosmo
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r setup}
+#| label: setup
+
+library(tidyverse)   # manipulacao de dados e graficos
+library(knitr)       # tabelas formatadas via kable()
+library(broom)       # extrai coeficientes/estatisticas de lm() em formato tidy
+
+# Semente global do documento (a subamostra da Parte B usa a sua propria).
+set.seed(1)
+
+# Opcoes de exibicao numerica
+options(digits = 4)
+
+# Tema padrao dos graficos
+theme_set(theme_minimal(base_size = 12))
+```
+
+# Contexto e objetivo do estudo
+
+O banco foi construído pela dupla (Guilherme Ceacero e Laura Paiva) e nos foi
+entregue sem a documentação do mecanismo gerador. A pergunta do estudo é: **como a
+renda de um indivíduo aos 40 anos é explicada por características dos pais e da
+trajetória do indivíduo até os 20 anos?**
+
+- **Unidade observacional:** indivíduo.
+- **Tamanho amostral:** $n = 300$.
+- **Variável resposta:** `Y`, renda aos 40 anos (contínua, em unidades monetárias).
+
+Nosso papel de equipe analista é: recuperar, apenas por análise, qual subconjunto
+de covariáveis compõe a média condicional $m(x)$, sabendo que a equipe criadora
+incluiu deliberadamente covariáveis dispensáveis para confundir a análise.
+
+## Dicionário das variáveis
+
+```{r}
+#| label: dicionario
+
+# Caminho do arquivo: ajustar conforme a maquina onde o documento for renderizado.
+dados_renda <- read_csv("banco_transferencia_renda.csv", show_col_types = FALSE)
+
+tibble(
+  Variavel = c("Y", "renda_pais", "homem", "mulher", "escolaridade_pais",
+               "QI", "nota_media_escolar", "numero_irmaos", "regiao_nascimento"),
+  Tipo = c("contínua", "contínua", "binária", "binária", "ordinal (0-3)",
+           "contínua (discreta)", "contínua", "contagem", "binária"),
+  Descrição = c(
+    "Renda do indivíduo aos 40 anos (resposta)",
+    "Renda dos pais",
+    "Indicadora de sexo masculino",
+    "Indicadora de sexo feminino",
+    "Nível de escolaridade dos pais",
+    "Quociente de inteligência medido na juventude",
+    "Nota média escolar até os 20 anos",
+    "Número de irmãos",
+    "Região de nascimento"
+  )
+) |>
+  kable(caption = "Dicionário das variáveis do banco recebido.")
+```
+
+## Redundância entre `homem` e `mulher`
+
+O banco traz as duas indicadoras de sexo. Elas satisfazem $\text{homem}_i + \text{mulher}_i = 1$
+para todo $i$, de modo que, junto com a coluna de 1's do intercepto, formam um conjunto
+linearmente dependente: a matriz de delineamento com as três colunas teria posto
+incompleto e $X^\top X$ seria singular.
+
+```{r}
+#| label: checa-dummies
+
+# Verificacao explicita da relacao homem + mulher = 1
+dados_renda |>
+  summarise(
+    valores_distintos_da_soma = n_distinct(homem + mulher),
+    soma_minima = min(homem + mulher),
+    soma_maxima = max(homem + mulher)
+  ) |>
+  kable(caption = "Soma das duas indicadoras de sexo em todas as 300 observações.")
+```
+
+Uma única indicadora carrega toda a informação sobre sexo. **Usaremos `homem`**, de
+forma que o nível de referência passa a ser o feminino e `mulher` é descartada de toda
+a análise.
+
+# Análise exploratória
+
+## Distribuição da resposta
+
+```{r}
+#| label: eda-resposta
+#| fig-height: 3.2
+
+ggplot(dados_renda, aes(x = Y)) +
+  geom_histogram(bins = 25, fill = "grey70", colour = "white") +
+  labs(x = "Renda aos 40 anos", y = "Frequência",
+       title = "Distribuição da renda aos 40 anos")
+
+dados_renda |>
+  summarise(
+    n = n(), media = mean(Y), dp = sd(Y),
+    minimo = min(Y), q1 = quantile(Y, .25), mediana = median(Y),
+    q3 = quantile(Y, .75), maximo = max(Y)
+  ) |>
+  kable(digits = 1, caption = "Resumo descritivo da variável resposta.")
+```
+
+A resposta é razoavelmente simétrica, sem indício de assimetria forte ou de valores
+impossíveis. Nada aqui sugere necessidade de transformação, o que é coerente com o
+enunciado da atividade, que fixava $Y \mid X = x \sim N(m(x), \sigma^2)$.
+
+## Estrutura de associação entre as covariáveis
+
+```{r}
+#| label: eda-correlacao
+
+# Matriz de correlacao com TODAS as covariaveis candidatas, nao apenas as continuas.
+# As binarias e ordinais entram como numericas: para variaveis 0/1 a correlacao de
+# Pearson e uma medida legitima de associacao linear com a resposta.
+covariaveis <- c("renda_pais", "escolaridade_pais", "QI",
+                 "nota_media_escolar", "numero_irmaos", "homem",
+                 "regiao_nascimento")
+
+dados_renda |>
+  select(Y, all_of(covariaveis)) |>
+  cor() |>
+  round(3) |>
+  kable(caption = "Matriz de correlação entre a resposta e as covariáveis candidatas.")
+```
+
+Dois fatos organizam toda a análise a seguir:
+
+1. **`QI` e `nota_media_escolar` têm correlação de 0,78.** As duas medem
+essencialmente a mesma dimensão de desempenho individual. É improvável que ambas
+entrem na média condicional de forma separadamente identificável.
+2. **Fora desse par, as covariáveis são praticamente não correlacionadas entre si.**
+Todas as demais correlações cruzadas ficam abaixo de 0,16 em módulo. O desenho é quase
+ortogonal, o que significa que a inclusão ou exclusão de uma covariável tende a alterar
+pouco os coeficientes das outras.
+
+## Resposta por níveis das variáveis categóricas
+
+```{r}
+#| label: eda-categoricas
+#| fig-height: 3.2
+#| fig-width: 9
+
+# Boxplots de Y pelos tres fatores categoricos do banco.
+# Escolaridade recebe painel mais largo por ter quatro niveis.
+p1 <- dados_renda |>
+  mutate(escolaridade_pais = factor(escolaridade_pais)) |>
+  ggplot(aes(x = escolaridade_pais, y = Y)) +
+  geom_boxplot(fill = "grey85") +
+  labs(x = "Escolaridade dos pais", y = "Renda aos 40 anos")
+
+p2 <- dados_renda |>
+  mutate(sexo = if_else(homem == 1, "Homem", "Mulher")) |>
+  ggplot(aes(x = sexo, y = Y)) +
+  geom_boxplot(fill = "grey85") +
+  labs(x = "Sexo", y = NULL)
+
+p3 <- dados_renda |>
+  mutate(regiao = factor(regiao_nascimento)) |>
+  ggplot(aes(x = regiao, y = Y)) +
+  geom_boxplot(fill = "grey85") +
+  labs(x = "Região de nascimento", y = NULL)
+
+gridExtra::grid.arrange(p1, p2, p3, ncol = 3, widths = c(2, 1.3, 1.3))
+```
+
+```{r}
+#| label: eda-medias
+
+# Media e dispersao de Y dentro de cada nivel dos tres fatores,
+# empilhados em uma unica tabela para leitura comparativa.
+resumo_por_nivel <- function(variavel, rotulo) {
+  dados_renda |>
+    group_by(nivel = as.character(.data[[variavel]])) |>
+    summarise(n = n(), media_Y = mean(Y), dp_Y = sd(Y), .groups = "drop") |>
+    mutate(variavel = rotulo, .before = 1)
+}
+
+bind_rows(
+  resumo_por_nivel("escolaridade_pais", "Escolaridade dos pais"),
+  resumo_por_nivel("homem",             "Homem (1 = sim)"),
+  resumo_por_nivel("regiao_nascimento", "Região de nascimento")
+) |>
+  kable(digits = 1,
+        col.names = c("Variável", "Nível", "n", "Média de Y", "DP de Y"),
+        caption = "Renda média aos 40 anos por nível de cada variável categórica.")
+```
+
+A escolaridade dos pais separa fortemente a resposta, e os incrementos entre níveis
+consecutivos são de magnitude semelhante --- um indício preliminar de que o efeito pode
+ser tratado como linear na escala 0--3. 
+O sexo produz separação visível, embora modesta diante da dispersão de Y. Já a região de
+nascimento gera duas distribuições praticamente sobrepostas: a diferença entre as médias
+dos dois grupos é de cerca de 31 unidades, contra um desvio-padrão da resposta próximo de
+900. É a primeira indicação de que essa covariável é dispensável.
+
+## Visualização escolha do modelo: gráficos de variável adicionada
+
+A matriz de correlação mede associações **marginais**, mas o coeficiente $\beta_j$ de
+um modelo linear descreve o efeito de $x_j$ **dadas as demais covariáveis**. As duas
+coisas podem discordar, e neste banco elas discordam. O gráfico apropriado para apoiar
+a escolha do modelo é, portanto, o *gráfico de variável adicionada* (added-variable
+plot).
+
+Para cada covariável $x_j$, ele confronta os resíduos de $Y$ regredido nas demais
+covariáveis com os resíduos de $x_j$ regredido nas demais covariáveis:
+
+$$e_{Y \mid X_{-j}} \quad \text{contra} \quad e_{x_j \mid X_{-j}}.$$
+
+A inclinação da reta ajustada nesse gráfico é exatamente $\hat\beta_j$ do modelo
+completo. A leitura é direta: **nuvem com inclinação visível** significa que $x_j$
+carrega informação sobre $Y$ que nenhuma outra covariável fornece; **nuvem sem
+inclinação** significa que $x_j$ é redundante dado o resto.
+
+```{r}
+#| label: added-variable-plots
+#| fig-height: 6.5
+#| fig-width: 9
+
+# Construcao manual dos graficos de variavel adicionada.
+# Para cada covariavel j:
+#   res_Y  = residuos de Y  ~ (todas as covariaveis menos j)
+#   res_xj = residuos de xj ~ (todas as covariaveis menos j)
+avp_dados <- map_dfr(covariaveis, function(v) {
+
+  outras <- setdiff(covariaveis, v)
+
+  # Formulas construidas dinamicamente a partir do vetor de nomes
+  form_Y  <- reformulate(outras, response = "Y")
+  form_xj <- reformulate(outras, response = v)
+
+  tibble(
+    covariavel = v,
+    res_x = resid(lm(form_xj, data = dados_renda)),
+    res_y = resid(lm(form_Y,  data = dados_renda))
+  )
+})
+
+ggplot(avp_dados, aes(x = res_x, y = res_y)) +
+  geom_point(alpha = 0.35, size = 1) +
+  geom_smooth(method = "lm", se = FALSE, colour = "firebrick", linewidth = 0.7) +
+  facet_wrap(~ covariavel, scales = "free_x", ncol = 4) +
+  labs(
+    x = "Resíduos da covariável dadas as demais",
+    y = "Resíduos de Y dadas as demais",
+    title = "Gráficos de variável adicionada (modelo com as sete covariáveis)"
+  )
+```
+
+O que o painel mostra:
+
+- `renda_pais`, `escolaridade_pais` e `QI` exibem inclinação clara e positiva. São
+contribuições próprias, não compartilhadas.
+- `numero_irmaos` e `homem` exibem inclinação positiva perceptível, ainda que mais
+suave. **Ambas contribuem, apesar de suas correlações marginais com $Y$ serem
+próximas de zero** (0,020 e 0,105 na tabela da Seção 2.2). Este é o ponto que a
+exploração marginal esconde.
+- `nota_media_escolar` e `regiao_nascimento` produzem nuvens horizontais. Uma vez
+descontado o efeito das demais covariáveis --- em particular do `QI`, no caso da nota, nada resta para explicar.
+
+Esse painel é a base visual da seleção formalizada a seguir.
+
+# Seleção das covariáveis
+
+## Modelo com todas as covariáveis candidatas
+
+```{r}
+#| label: modelo-completo
+
+# Modelo com as sete covariaveis candidatas (mulher excluida por redundancia)
+modelo_completo <- lm(
+  Y ~ renda_pais + escolaridade_pais + QI +
+      nota_media_escolar + numero_irmaos + homem + regiao_nascimento,
+  data = dados_renda
+)
+
+tidy(modelo_completo) |>
+  kable(digits = c(0, 3, 3, 2, 4),
+        col.names = c("Termo", "Estimativa", "Erro padrão", "t", "p-valor"),
+        caption = "Ajuste com as sete covariáveis candidatas.")
+
+glance(modelo_completo) |>
+  select(r.squared, adj.r.squared, sigma, df, df.residual) |>
+  kable(digits = 4, caption = "Medidas de ajuste do modelo completo.")
+```
+
+`nota_media_escolar` e `regiao_nascimento` são as únicas covariáveis cujos coeficientes
+não se distinguem de zero, e por larga margem. As demais cinco permanecem com estimativas
+bem determinadas.
+
+## Teste conjunto das covariáveis candidatas a dispensáveis
+
+Como as duas serão retiradas simultaneamente, o teste correto é o teste $F$ parcial da
+hipótese conjunta
+
+$$H_0: \beta_{\text{nota}} = \beta_{\text{região}} = 0,$$
+
+que compara a soma de quadrados dos resíduos do modelo restrito com a do modelo
+completo, penalizada pela diferença de graus de liberdade.
+
+```{r}
+#| label: teste-F-parcial
+
+modelo_final <- lm(
+  Y ~ renda_pais + escolaridade_pais + QI + numero_irmaos + homem,
+  data = dados_renda
+)
+
+anova(modelo_final, modelo_completo) |>
+  kable(digits = 4,
+        caption = "Teste F parcial: nota_media_escolar e regiao_nascimento conjuntamente nulas.")
+```
+
+O teste não rejeita $H_0$. A redução na soma de quadrados dos resíduos obtida ao incluir
+as duas variáveis é compatível com o que se esperaria por acaso, e as retiramos do
+modelo.
+
+## Por que `nota_media_escolar` sai e `numero_irmaos` entra
+
+Este é o ponto central da análise, e as duas variáveis ilustram desvios em direções
+opostas entre associação marginal e efeito condicional.
+
+```{r}
+#| label: marginal-vs-condicional
+
+# Compara o coeficiente de cada covariavel em uma regressao simples
+# com o coeficiente da mesma covariavel no modelo completo.
+coef_marginais <- map_dfr(covariaveis, function(v) {
+  ajuste <- lm(reformulate(v, response = "Y"), data = dados_renda)
+  tidy(ajuste) |>
+    filter(term == v) |>
+    transmute(termo = term,
+              beta_marginal = estimate,
+              p_marginal = p.value)
+})
+
+coef_condicionais <- tidy(modelo_completo) |>
+  filter(term != "(Intercept)") |>
+  transmute(termo = term,
+            beta_condicional = estimate,
+            p_condicional = p.value)
+
+left_join(coef_marginais, coef_condicionais, by = "termo") |>
+  kable(digits = c(0, 3, 4, 3, 4),
+        col.names = c("Covariável", "beta (marginal)", "p (marginal)",
+                      "beta (condicional)", "p (condicional)"),
+        caption = "Coeficiente em regressão simples versus coeficiente no modelo completo.")
+```
+
+**`nota_media_escolar`: associação marginal sem contribuição própria.** Isolada, a nota
+apresenta associação forte com a renda futura. Mas sua correlação de 0,78 com o `QI`
+indica que ela é, essencialmente, uma medida ruidosa da mesma característica. Uma vez
+que o `QI` está no modelo, a nota não acrescenta informação: seu coeficiente condicional
+é pequeno, com sinal invertido e sem qualquer precisão. Manter as duas apenas inflaria
+os erros-padrão sem ganho explicativo. Retemos o `QI` porque, entre as duas, é a que
+produz o menor $\hat\sigma$ quando substituída na mesma especificação.
+
+**`numero_irmaos`: contribuição própria sem associação marginal.** O caso inverso, e o
+mais fácil de deixar passar. A correlação com $Y$ é 0,020, e uma regressão simples de
+$Y$ sobre `numero_irmaos` não detectaria nada. No modelo completo, porém, o coeficiente
+é positivo e bem determinado. Dois mecanismos se somam:
+
+- `numero_irmaos` é negativamente correlacionada com `homem` ($-0{,}156$) e com
+`escolaridade_pais` ($-0{,}080$), ambas com coeficientes positivos grandes. Omitir essas
+covariáveis introduz viés negativo na estimativa, empurrando o efeito para perto de
+zero;
+- o desvio-padrão residual cai de aproximadamente 915 no modelo simples para 638 no
+modelo completo. A mesma diferença sistemática passa a ser mensurável contra um ruído
+muito menor.
+
+Os dois casos mostram que a correlação de uma covariável com a resposta, tomada isoladamente, não determina se ela pertence ao modelo. Uma covariável pode ter associação marginal forte e não acrescentar nada dado o restante, como a nota escolar, ou ter associação marginal nula e ainda assim contribuir, como o número de irmãos. Selecionar covariáveis por correlações ou regressões simples teria produzido o modelo errado nos dois sentidos. Por isso a escolha foi conduzida pelos gráficos de variável adicionada da Seção 2.4 e pelos testes sobre o modelo completo, que avaliam cada covariável na presença das demais --- que é a forma como os coeficientes do modelo linear são definidos.
+
+## Forma funcional de `escolaridade_pais`
+
+A variável é ordinal com quatro níveis (0 a 3). Tratá-la como numérica impõe a restrição
+de que o incremento na renda esperada seja **o mesmo** entre cada par de níveis
+consecutivos. Essa é uma hipótese testável: basta comparar a especificação linear com
+uma especificação em que cada nível recebe seu próprio parâmetro.
+
+```{r}
+#| label: teste-linearidade
+
+# Especificacao irrestrita: escolaridade como fator (3 parametros em vez de 1)
+modelo_fator <- lm(
+  Y ~ renda_pais + factor(escolaridade_pais) + QI + numero_irmaos + homem,
+  data = dados_renda
+)
+
+anova(modelo_final, modelo_fator) |>
+  kable(digits = 4,
+        caption = "Teste da restrição de linearidade no efeito da escolaridade dos pais.")
+
+tidy(modelo_fator) |>
+  filter(str_detect(term, "escolaridade")) |>
+  kable(digits = 2,
+        col.names = c("Termo", "Estimativa", "Erro padrão", "t", "p-valor"),
+        caption = "Efeitos por nível de escolaridade, relativos ao nível 0.")
+```
+
+O teste não rejeita a restrição. Além disso, os efeitos estimados por nível
+($\approx 497$, $1059$ e $1325$ em relação ao nível 0) crescem de forma aproximadamente
+regular, próxima de múltiplos de um mesmo incremento. Mantemos a especificação linear,
+que é mais parcimoniosa e mais simples de interpretar.
+
+# Modelo ajustado e interpretação (Parte A)
+
+## Fórmula do modelo
+
+$$
+Y_i = \beta_0 + \beta_1 \text{renda\_pais}_i + \beta_2 \text{escolaridade\_pais}_i
+    + \beta_3 \text{QI}_i + \beta_4 \text{numero\_irmaos}_i
+    + \beta_5 \text{homem}_i + \varepsilon_i,
+$$
+
+com $\varepsilon_i \stackrel{iid}{\sim} N(0, \sigma^2)$, $i = 1, \dots, 300$. Em forma
+matricial, $Y = X\beta + \varepsilon$, com $X \in \mathbb{R}^{300 \times 6}$ e
+$\varepsilon \sim N(0, \sigma^2 I_{300})$.
+
+```{r}
+#| label: ajuste-final
+
+# Ajuste ja construido na Secao 3.2; reexibido aqui na integra.
+summary(modelo_final)
+```
+
+## Equação ajustada
+
+```{r}
+#| label: tabela-final
+
+tidy(modelo_final, conf.int = TRUE, conf.level = 0.95) |>
+  kable(digits = c(0, 3, 3, 2, 4, 3, 3),
+        col.names = c("Termo", "Estimativa", "Erro padrão", "t", "p-valor",
+                      "IC 95% inf.", "IC 95% sup."),
+        caption = "Coeficientes estimados do modelo final, com intervalos de confiança de 95%.")
+
+glance(modelo_final) |>
+  select(r.squared, adj.r.squared, sigma, statistic, p.value, df.residual) |>
+  kable(digits = 4,
+        col.names = c("R²", "R² ajustado", "sigma", "F global", "p (F global)", "gl residual"),
+        caption = "Medidas de ajuste do modelo final.")
+```
+
+$$
+\widehat{Y} = -2324{,}82 + 0{,}672\,\text{renda\_pais} + 481{,}94\,\text{escolaridade\_pais}
++ 23{,}86\,\text{QI} + 79{,}58\,\text{numero\_irmaos} + 252{,}78\,\text{homem}
+$$
+
+com $\hat\sigma = 637{,}88$ e $R^2 = 0{,}521$.
+
+## Interpretação dos coeficientes
+
+Todas as leituras abaixo são **condicionais às demais covariáveis do modelo**: cada
+coeficiente descreve a variação esperada em $Y$ associada a uma variação unitária na
+covariável correspondente, mantendo as outras quatro fixas.
+
+- **$\hat\beta_1 = 0{,}672$ (`renda_pais`).** Um aumento de uma unidade monetária na
+renda dos pais está associado a um aumento esperado de 0,672 unidade na renda do filho
+aos 40 anos. Equivalentemente, cada 1000 unidades a mais na renda dos pais correspondem
+a cerca de 672 unidades a mais na renda do filho. É a medida direta de transmissão de
+renda entre gerações, e o intervalo de 95% $[0{,}49;\ 0{,}85]$ exclui tanto a ausência de
+transmissão quanto a transmissão integral.
+
+- **$\hat\beta_2 = 481{,}94$ (`escolaridade_pais`).** Cada nível adicional de
+escolaridade dos pais está associado a um aumento esperado de aproximadamente 482
+unidades na renda do filho. Entre o nível mais baixo e o mais alto, isso acumula cerca de
+1446 unidades --- é o efeito de maior magnitude do modelo em relação à variação típica
+da resposta.
+
+- **$\hat\beta_3 = 23{,}86$ (`QI`).** Cada ponto adicional de QI está associado a um
+aumento esperado de 23,86 unidades na renda. Um desvio-padrão de QI (cerca de 15 pontos)
+corresponde a aproximadamente 358 unidades.
+
+- **$\hat\beta_4 = 79{,}58$ (`numero_irmaos`).** Cada irmão adicional está associado a um
+aumento esperado de 79,58 unidades. O sinal positivo é substantivamente contraintuitivo,
+e voltamos a ele na conclusão.
+
+- **$\hat\beta_5 = 252{,}78$ (`homem`).** Homens têm renda esperada aos 40 anos cerca de
+253 unidades maior que mulheres com mesma renda e escolaridade dos pais, mesmo QI e mesmo
+número de irmãos. O nível de referência é o feminino.
+
+- **$\hat\beta_0 = -2324{,}82$ (intercepto).** Formalmente, é a renda esperada de uma
+mulher com renda dos pais igual a zero, escolaridade dos pais no nível 0, QI igual a zero
+e nenhum irmão. Como QI igual a zero está muito fora da faixa observada (mínimo próximo
+de 60), o intercepto é uma **extrapolação sem significado substantivo**: serve para
+posicionar o hiperplano ajustado, não para ser interpretado isoladamente. Uma
+reparametrização com covariáveis centradas tornaria o intercepto interpretável como a
+renda esperada de um indivíduo médio.
+
+O teste $F$ global rejeita fortemente a hipótese de que todos os coeficientes angulares
+sejam nulos, e o modelo explica 52,1% da variabilidade da renda aos 40 anos. Os 47,9%
+restantes são atribuídos ao erro aleatório que a equipe criadora introduziu para
+representar fatores não observados.
+
+# Subamostra de 10 observações (Parte B)
+
+```{r}
+#| label: subamostra
+
+# Selecao reprodutivel de 10 observacoes
+set.seed(2026)
+indices <- sample(seq_len(nrow(dados_renda)), size = 10)
+
+dados_10 <- dados_renda[indices, ]
+
+# Reajuste do MESMO modelo na subamostra
+ajuste_10 <- lm(
+  Y ~ renda_pais + escolaridade_pais + QI + numero_irmaos + homem,
+  data = dados_10
+)
+
+# Matriz de delineamento e vetor resposta, na mesma ordem de linhas
+X <- model.matrix(ajuste_10)
+y <- dados_10$Y
+
+cat("Índices sorteados:", indices, "\n")
+cat("Dimensão de X:", nrow(X), "x", ncol(X), "\n")
+cat("Comprimento de y:", length(y), "\n")
+cat("Posto de X:", qr(X)$rank, " (posto completo exige", ncol(X), ")\n")
+```
+
+```{r}
+#| label: exibe-X-y
+
+as_tibble(X) |>
+  mutate(observacao = indices, .before = 1) |>
+  kable(digits = 2,
+        caption = "Matriz de delineamento X da subamostra (10 x 6).")
+
+tibble(observacao = indices, y = y) |>
+  kable(digits = 2, caption = "Vetor resposta y da subamostra.")
+```
+
+A matriz $X$ tem 10 linhas --- uma por observação sorteada --- e 6 colunas: uma para o
+intercepto, constante e igual a 1, e uma para cada uma das cinco covariáveis do modelo.
+Assim $X \in \mathbb{R}^{10 \times 6}$ e $y \in \mathbb{R}^{10}$, com $p = 5$ e
+$p + 1 = 6$.
+
+# Matrizes do ajuste (Parte C)
+
+## Estimador de mínimos quadrados por cálculo matricial
+
+```{r}
+#| label: beta-matricial
+
+# beta_hat = (X'X)^{-1} X'y, calculado explicitamente
+XtX_inv <- solve(t(X) %*% X)
+beta_hat <- XtX_inv %*% t(X) %*% y
+
+# Comparacao com os coeficientes que o lm() produz na mesma subamostra
+tibble(
+  termo = rownames(beta_hat),
+  matricial = as.vector(beta_hat),
+  lm = coef(ajuste_10),
+  diferenca = as.vector(beta_hat) - coef(ajuste_10)
+) |>
+  kable(digits = c(0, 4, 4, 12),
+        caption = "Estimador matricial versus coeficientes de lm() na subamostra.")
+```
+
+As duas colunas coincidem até a precisão da máquina. O `lm()` resolve o sistema por
+decomposição QR em vez de inverter $X^\top X$ explicitamente --- o resultado algébrico é
+o mesmo, mas o caminho numérico é mais estável.
+
+## Matrizes de projeção $H$ e $M$
+
+```{r}
+#| label: matrizes-H-M
+
+# H projeta ortogonalmente sobre o espaco coluna de X
+H <- X %*% XtX_inv %*% t(X)
+
+# M projeta sobre o complemento ortogonal de C(X)
+M <- diag(10) - H
+
+round(H, 3) |>
+  kable(caption = "Matriz chapéu H = X (X'X)^{-1} X' (3 casas decimais).")
+
+round(M, 3) |>
+  kable(caption = "Matriz M = I_10 - H (3 casas decimais).")
+```
+
+$H$ é a projeção ortogonal sobre $\mathcal{C}(X)$, o espaço gerado pelas colunas de $X$
+dentro de $\mathbb{R}^{10}$; $M$ é a projeção sobre o complemento ortogonal
+$\mathcal{C}(X)^{\perp}$. O ajuste de mínimos quadrados é exatamente a decomposição
+$y = Hy + My$ nesses dois subespaços.
+
+## Valores ajustados e resíduos
+
+```{r}
+#| label: Hy-My
+
+y_ajustado <- H %*% y   # projecao de y sobre C(X)
+residuos    <- M %*% y  # projecao de y sobre o complemento ortogonal
+
+tibble(
+  observacao = indices,
+  Hy = as.vector(y_ajustado),
+  fitted_lm = fitted(ajuste_10),
+  dif_ajustados = as.vector(y_ajustado) - fitted(ajuste_10),
+  My = as.vector(residuos),
+  resid_lm = resid(ajuste_10),
+  dif_residuos = as.vector(residuos) - resid(ajuste_10)
+) |>
+  kable(digits = c(0, 3, 3, 12, 3, 3, 12),
+        caption = "Hy contra fitted(ajuste_10) e My contra resid(ajuste_10).")
+```
+
+As diferenças são nulas até erro de arredondamento: o que o `lm()` devolve em
+`fitted()` e `resid()` são precisamente as duas projeções calculadas acima.
+
+## Verificações numéricas das identidades
+
+```{r}
+#| label: identidades
+
+tibble(
+  identidade = c("H² = H (idempotência)",
+                 "H + M = I₁₀",
+                 "HM = 0 (ortogonalidade)",
+                 "X'e = 0 (equações normais)"),
+  erro_maximo_absoluto = c(
+    max(abs(H %*% H - H)),
+    max(abs(H + M - diag(10))),
+    max(abs(H %*% M)),
+    max(abs(t(X) %*% residuos))
+  )
+) |>
+  kable(digits = 12,
+        caption = "Erro máximo absoluto em cada identidade das matrizes do ajuste.")
+```
+
+Todos os erros são da ordem da precisão de máquina. As três primeiras identidades
+expressam que $H$ e $M$ são projeções ortogonais complementares. A quarta,
+$X^\top e = 0$, é o conteúdo das equações normais: o vetor de resíduos é ortogonal a
+todas as colunas de $X$, inclusive à coluna de 1's --- razão pela qual os resíduos de
+um modelo com intercepto sempre somam zero.
+
+# Alavancagem e soma de quadrados dos resíduos (Parte D)
+
+## Elementos diagonais de $H$
+
+```{r}
+#| label: alavancagem
+
+h <- diag(H)
+
+tibble(
+  observacao = indices,
+  alavancagem = h
+) |>
+  arrange(desc(alavancagem)) |>
+  kable(digits = 4,
+        caption = "Alavancagens h_ii da subamostra, em ordem decrescente.")
+
+# Identificacao da observacao mais alavancada
+pos_max <- which.max(h)
+obs_max <- indices[pos_max]
+
+cat("Maior alavancagem: observação", obs_max,
+    "com h =", round(h[pos_max], 4), "\n")
+```
+
+Com $n = 10$ e $p + 1 = 6$, a alavancagem média é $6/10 = 0{,}6$. Todos os $h_{ii}$
+serão necessariamente altos nessa subamostra, e alguns próximos de 1 --- é consequência
+direta de ajustar seis parâmetros com dez observações, não sinal de problema nos dados.
+Na amostra completa, com $n = 300$, a alavancagem média cai para 0,02.
+
+## Posição da observação mais alavancada no espaço das covariáveis
+
+```{r}
+#| label: posicao-alavancada
+
+# Distancia de cada covariavel a media da subamostra, em unidades de desvio-padrao
+covs_modelo <- c("renda_pais", "escolaridade_pais", "QI", "numero_irmaos", "homem")
+
+dados_10 |>
+  select(all_of(covs_modelo)) |>
+  mutate(across(everything(), ~ (.x - mean(.x)) / sd(.x))) |>
+  mutate(observacao = indices, alavancagem = h, .before = 1) |>
+  arrange(desc(alavancagem)) |>
+  kable(digits = 2,
+        caption = "Covariáveis padronizadas dentro da subamostra (escores z), ordenadas por alavancagem.")
+```
+
+```{r}
+#| label: grafico-alavancagem
+#| fig-height: 3.4
+
+dados_10 |>
+  mutate(alavancagem = h, destaque = seq_len(10) == pos_max) |>
+  ggplot(aes(x = QI, y = renda_pais, size = alavancagem, colour = destaque)) +
+  geom_point(alpha = 0.8) +
+  scale_colour_manual(values = c("grey50", "firebrick"), guide = "none") +
+  labs(x = "QI", y = "Renda dos pais",
+       size = "Alavancagem",
+       title = "Subamostra no espaço das covariáveis (ponto destacado = maior alavancagem)")
+```
+
+A alavancagem $h_{ii}$ mede a distância da $i$-ésima observação ao centro da nuvem de
+covariáveis, na métrica definida por $(X^\top X)^{-1}$. A observação mais alavancada é
+aquela cujo perfil de covariáveis mais se afasta do perfil médio da subamostra --- os
+escores $z$ da tabela mostram em quais dimensões esse afastamento ocorre. Como $h_{ii}$
+é também o peso que $y_i$ recebe na determinação do seu próprio valor ajustado
+$\hat y_i$, essa é a observação com maior capacidade de puxar o hiperplano ajustado na
+sua direção.
+
+## Traço de $H$ e soma de quadrados dos resíduos
+
+```{r}
+#| label: traco-e-sqr
+
+# Soma das alavancagens deve ser igual ao numero de parametros
+soma_h <- sum(h)
+
+# SQR calculada de duas formas algebricamente equivalentes
+sqr_ee <- as.numeric(t(residuos) %*% residuos)   # e'e
+sqr_yMy <- as.numeric(t(y) %*% M %*% y)          # y'My
+
+tibble(
+  quantidade = c("soma dos h_ii", "p + 1", "SQR por e'e", "SQR por y'My",
+                 "SQR por deviance(lm)", "graus de liberdade residuais (10 - p - 1)"),
+  valor = c(soma_h, ncol(X), sqr_ee, sqr_yMy, deviance(ajuste_10), 10 - 5 - 1)
+) |>
+  kable(digits = 6,
+        caption = "Traço de H, soma de quadrados dos resíduos e graus de liberdade.")
+```
+
+A soma das alavancagens é $\operatorname{tr}(H) = p + 1 = 6$: o traço de uma matriz de
+projeção é igual à dimensão do subespaço sobre o qual ela projeta, que aqui é
+$\dim \mathcal{C}(X) = 6$.
+
+As duas formas da SQR coincidem porque $M$ é simétrica e idempotente:
+
+$$e^\top e = (My)^\top (My) = y^\top M^\top M y = y^\top M y.$$
+
+Restam $10 - p - 1 = 4$ graus de liberdade residuais, correspondentes à dimensão de
+$\mathcal{C}(X)^{\perp}$. É pouco: qualquer estimativa de $\sigma^2$ obtida dessa
+subamostra é muito imprecisa, o que reforça que o papel da Parte D é tornar visível a
+álgebra do ajuste, não produzir inferência.
+
+# Conclusão
+
+## Modelo recuperado
+
+A análise identifica cinco covariáveis na média condicional da renda aos 40 anos:
+renda dos pais, escolaridade dos pais, QI, número de irmãos e sexo. As duas covariáveis
+restantes --- nota média escolar e região de nascimento --- foram descartadas por teste
+$F$ parcial conjunto, e são nossas candidatas a covariáveis dispensáveis plantadas pela
+equipe criadora.
+
+Substantivamente, a transmissão de renda entre gerações opera por dois canais distintos
+e ambos relevantes: um canal **financeiro direto**, medido pela renda dos pais, com cerca
+de dois terços de cada unidade adicional se transferindo à geração seguinte; e um canal
+de **capital educacional**, medido pela escolaridade dos pais, cujo efeito por nível é o
+mais forte do modelo. Características do próprio indivíduo (QI) e o sexo acrescentam
+contribuições próprias e substanciais.
+
+## Palpite sobre o mecanismo gerador
+
+Antes da revelação, registramos a conjectura de que os coeficientes verdadeiros sejam
+valores redondos próximos das estimativas:
+
+```{r}
+#| label: palpite
+
+tibble(
+  parametro = c("beta_0", "renda_pais", "escolaridade_pais", "QI",
+                "numero_irmaos", "homem", "sigma"),
+  estimado = c(coef(modelo_final), sigma(modelo_final)),
+  palpite = c(-2300, 0.7, 500, 25, 80, 250, 640)
+) |>
+  kable(digits = 2,
+        caption = "Estimativas do modelo final e palpite sobre os valores verdadeiros.")
+```
+
+

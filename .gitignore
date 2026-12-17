@@ -1,0 +1,23 @@
+# R / RStudio / Quarto
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+.quarto/
+*_files/
+
+# Enunciados e material da professora (não redistribuídos)
+atividade-02-laboratorio.pdf
+atividade-03-laboratorio.pdf
+atividade_laboratorio_mlg_aula08 (1).pdf
+laboratorio-diagnostico-mlg.pdf
+laboratorio_mlg_binomial_v6.pdf
+Relatorio - Comparacao dos modelos e analises de MLG.pdf
+
+# Bases de dados fornecidas nos laboratórios (não incluídas)
+item_*.csv
+dados_diagnostico_*.csv
+dados_zylox_*.csv
+
+# Banco simulado gerado por outro grupo (não redistribuído)
+banco_transferencia_renda.csv
